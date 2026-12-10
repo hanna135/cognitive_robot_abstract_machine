@@ -1,0 +1,82 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.pyrefly]
+project-includes = ["**/*"]
+project-excludes = ["**/*venv/**/*"]
+
+[project]
+name = "coraplex"
+authors = [
+    { name="Jonas Dech", email="jdech@uni-bremen.de" },
+
+]
+description = "A Python library for cognitive robot control."
+readme = "README.md"
+requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+keywords=["robotics"]
+dynamic = ["version"]
+dependencies = [
+    "scipy",
+    "scikit-image",
+    "SQLAlchemy",
+    "sqlacodegen==3.0.0",
+    "tqdm==4.66.3",
+    "psutil~=5.9.0",
+    "typing_extensions>=4.10.0",
+    "probabilistic_model>=26.10.0",
+    "random_events>=26.10.0",
+    "numpy",
+    "pint>=0.21.1",
+    "python-box",
+    "rustworkx",
+    "pillow",
+    "polytope",
+    "semantic_digital_twin>=26.10.0",
+    "krrood_spatial_math[casadi]>=26.10.0",
+    "trimesh",
+    "cramph>=26.10.0",
+    "giskardpy>=26.10.0",
+    "krrood-core>=26.10.0",
+    "krrood-eql>=26.10.0",
+    "krrood-ormatic>=26.10.0",
+    "krrood-probabilistic>=26.10.0",
+    "krrood-serialization>=26.10.0",
+    "krrood-symbolic-math>=26.10.0",
+    "ortools"
+]
+license = "LGPL-3.0-only"
+
+[project.urls]
+"Source" = 'https://github.com/cram2/coraplex'
+"Bug Tracker" = 'https://github.com/cram2/coraplex/issues'
+"Changelog" = "https://github.com/cram2/cognitive_robot_abstract_machine/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]  # list of folders that contain the packages (["."] by default)
+include = ["coraplex*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "coraplex._version.__version__"}
+
+[dependency-groups]
+workspace = [
+    "cramph",
+    "giskardpy",
+    "krrood",
+    "krrood_spatial_math",
+    "probabilistic_model",
+    "random_events",
+    "robokudo",
+    "semantic_digital_twin",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0,<8.0.0",
+]

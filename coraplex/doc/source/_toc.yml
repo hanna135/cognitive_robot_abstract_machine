@@ -1,0 +1,55 @@
+# Table of contents
+# Learn more at https://jupyterbook.org/customize/toc.html
+
+format: jb-book
+root: index.md
+parts:
+  - caption: Getting Started
+    chapters:
+    - file: installation.md
+    - file: quickstart.md
+    - file: setup_env.md
+
+  - caption: Concepts
+    chapters:
+    - file: statechart.md
+    - file: designators.md
+      sections:
+      - file: underspecified_grounding.md
+    - file: parameter_mixins.md
+    - file: orm_concept.md
+    - file: abstract_robot.md
+    - file: motion_execution.md
+    - file: locations.rst
+    - file: notebooks.md
+  - caption: Adding a new Robot
+    chapters:
+    - file: new_robot.md
+
+  - caption: Trouble Shooting
+    chapters:
+    - file: troubleshooting.md
+    - file: remarks.md
+
+
+  - caption: Examples
+    chapters:
+      - file: designator_example.md
+        sections:
+        - file: notebooks/plan
+        - file: notebooks/plan_transformations
+        - file: notebooks/action_designator
+        - file: notebooks/object_designator
+        - file: notebooks/location_designator
+        - file: notebooks/giskard_goals_in_actions
+      - file: orm.md
+        sections:
+        - file: notebooks/orm_example
+        - file: notebooks/orm_querying_examples
+      - file: datastructures.rst
+        sections:
+        - file: notebooks/pose
+
+  - caption: API
+    chapters:
+    - file: autoapi/coraplex/index.md

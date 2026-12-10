@@ -6,7 +6,7 @@ from enum import IntEnum
 import numpy as np
 import qpSWIFT_sparse_bindings as qpSWIFT
 
-from giskardpy.qp.exceptions import QPSolverException
+from giskardpy.qp.exceptions import SolverReturnedFailureError
 from giskardpy.qp.qp_data import QPDataExplicit
 from giskardpy.qp.solvers.qp_solver import QPSolver
 
@@ -18,14 +18,17 @@ class QPSWIFTExitFlags(IntEnum):
     ERROR = 3  # Unknown Problem in Solver
 
 
-@dataclass
+@dataclass(kw_only=True)
 class QPSolverQPSwift(QPSolver[QPDataExplicit]):
 
     big_ball_mode: bool = False
     """
-    qpSWIFT does not have infeasible detection and cannot differentiate suboptimal from infeasible.
-    If you know you QP is actually feasible, you can just ignore the failures and use the suboptimal solution.
-    .. warning:: This might lead to instability if the qp was actually infeasible.
+    QpSWIFT does not have infeasible detection and cannot differentiate suboptimal from
+    infeasible.
+
+    If you know your QP is actually feasible, you can just ignore the failures and use the suboptimal solution.
+    .. warning:: This is unsafe because it might lead to instability if the QP was actually infeasible. Only enable it
+        when you are certain the problem is feasible.
     """
 
     opts = {
@@ -37,7 +40,7 @@ class QPSolverQPSwift(QPSolver[QPDataExplicit]):
         "VERBOSE": 0,  # 0 = no print; 1 = print
     }
 
-    def solver_call_explicit_interface(self, qp_data: QPDataExplicit) -> np.ndarray:
+    def solver_call_explicit_interface(self, *, qp_data: QPDataExplicit) -> np.ndarray:
         result = qpSWIFT.solve_sparse_H_diag(
             H=qp_data.quadratic_weights,
             g=qp_data.linear_weights,
@@ -54,7 +57,7 @@ class QPSolverQPSwift(QPSolver[QPDataExplicit]):
         if not self.big_ball_mode:
             if exit_flag != QPSWIFTExitFlags.Optimal:
                 error_code = QPSWIFTExitFlags(exit_flag)
-                raise QPSolverException(f"Failed to solve qp: {str(error_code)}")
+                raise SolverReturnedFailureError(solver_status=str(error_code))
         return result.x
 
     solver_call = solver_call_explicit_interface

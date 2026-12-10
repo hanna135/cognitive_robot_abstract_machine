@@ -3,6 +3,7 @@ from unittest import skip
 
 import requests
 from IPython.terminal.embed import InteractiveShellEmbed
+
 # from openai import OpenAI
 # client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 from prompt_toolkit.key_binding import KeyBindings
@@ -18,13 +19,13 @@ class ContextAwareCopilotShell:
     def _init_shell(self):
         cfg = Config()
         shell = InteractiveShellEmbed(config=cfg, user_ns=self.scope)
-        self._add_keybindings(shell)
+        self._add_keybindings(shell=shell)
         return shell
 
-    def _add_keybindings(self, shell):
+    def _add_keybindings(self, *, shell):
         kb = KeyBindings()
 
-        @kb.add('c-space')  # Trigger with Ctrl+Space
+        @kb.add("c-space")  # Trigger with Ctrl+Space
         def suggest(event):
             buffer = event.app.current_buffer
             current_code = buffer.document.text.strip()
@@ -32,13 +33,17 @@ class ContextAwareCopilotShell:
 
             print("\n🔍 Generating context-aware suggestion...\n")
             # suggestion = self.get_suggestion(current_code, context)
-            suggestion = self.get_suggestion_local(current_code, context)
+            suggestion = self.get_suggestion_local(
+                code=current_code, context_vars=context
+            )
             print(f"\n💡 Suggestion:\n{suggestion}\n")
 
         shell.pt_app.key_bindings = kb
 
     def _get_context(self):
-        """Create a summary of local variables for the prompt."""
+        """
+        Create a summary of local variables for the prompt.
+        """
         ctx = self.shell.user_ns.copy()
         summary = []
 
@@ -54,7 +59,7 @@ class ContextAwareCopilotShell:
 
         return "\n".join(summary[-10:])  # Limit to last 10 vars
 
-    def get_suggestion(self, code, context_vars):
+    def get_suggestion(self, *, code, context_vars):
         prompt = f"""You're a Python assistant helping inside a live debugger shell.
 Current variables:
 {context_vars}
@@ -65,19 +70,23 @@ Based on this context, suggest how to complete or improve the following Python i
 Respond with a Python snippet that makes sense in context.
 """
         try:
-            response = client.chat.completions.create(model="gpt-4",
-                                                      messages=[
-                                                          {"role": "system",
-                                                           "content": "You're a helpful Python code assistant."},
-                                                          {"role": "user", "content": prompt}
-                                                      ],
-                                                      max_tokens=150,
-                                                      temperature=0.3)
+            response = client.chat.completions.create(
+                model="gpt-4",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You're a helpful Python code assistant.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=150,
+                temperature=0.3,
+            )
             return response.choices[0].message.content.strip()
         except Exception as e:
             return f"❌ Error: {e}"
 
-    def get_suggestion_local(self, code, context_vars):
+    def get_suggestion_local(self, *, code, context_vars):
         prompt = f"""You are a helpful Python assistant.
     Current variables:
     {context_vars}
@@ -87,11 +96,14 @@ Respond with a Python snippet that makes sense in context.
     """
         print(f"Prompt:\n{prompt}\n")
         try:
-            response = requests.post("http://localhost:11434/api/generate", json={
-                "model": "codellama:7b-instruct",  # or "phi"
-                "prompt": prompt,
-                "stream": False,
-            })
+            response = requests.post(
+                "http://localhost:11434/api/generate",
+                json={
+                    "model": "codellama:7b-instruct",  # or "phi"
+                    "prompt": prompt,
+                    "stream": False,
+                },
+            )
             result = response.json()
             return result.get("response", "").strip()
         except Exception as e:

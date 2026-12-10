@@ -1,133 +1,392 @@
+"""
+The errors a motion statechart raises while it is built or run.
+"""
+
 from __future__ import annotations
 
+from abc import ABC
 from dataclasses import dataclass, field
 
-from krrood.symbolic_math.symbolic_math import FloatVariable, Scalar
+from typing_extensions import TYPE_CHECKING
+
 from krrood.exceptions import DataclassException
-from semantic_digital_twin.collision_checking.collision_detector import ClosestPoints
-from typing_extensions import TYPE_CHECKING, Type
+from semantic_digital_twin.collision_checking.collision_variable_managers import (
+    ViolatedCollision,
+)
 
 if TYPE_CHECKING:
-    from giskardpy.motion_statechart.graph_node import (
-        MotionStatechartNode,
-        TrinaryCondition,
+    from giskardpy.motion_statechart.graph_node import ConvergingTask
+    from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
+    from semantic_digital_twin.datastructures.definitions import GripperState
+    from semantic_digital_twin.robots.robot_parts import AbstractRobot, EndEffector
+    from semantic_digital_twin.world_description.world_entity import (
+        KinematicStructureEntity,
     )
+from cramph.exceptions import StatechartError, NodeInitializationError
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CollisionViolatedError(DataclassException):
-    message: str = field(init=False)
-    violated_collisions: list[ClosestPoints]
-    thresholds: list[float]
+    """
+    Raised when bodies came closer to each other than their collision threshold allows.
+    """
 
-    def __post_init__(self):
-        self.message = f"Violated collision constraints: \n"
-        for collision, threshold in zip(self.violated_collisions, self.thresholds):
-            self.message += f"{str(collision.body_a.name), str(collision.body_b.name)}: {collision.distance} < {threshold}\n"
+    violated_collisions: list[ViolatedCollision]
+    """
+    Every collision that came closer than its violated distance.
+    """
 
+    def error_message(self) -> str:
+        violations = "".join(
+            f"{str(violation.closest_points.body_a.name), str(violation.closest_points.body_b.name)}: "
+            f"{violation.closest_points.distance} < {violation.violated_distance}\n"
+            for violation in self.violated_collisions
+        )
+        return f"Violated collision constraints: \n{violations}"
 
-@dataclass
-class MotionStatechartError(DataclassException):
-    message: str = field(init=False)
-
-
-@dataclass
-class NodeInitializationError(MotionStatechartError):
-    node: MotionStatechartNode
-    reason: str
-
-    def __post_init__(self):
-        self.message = f'Failed to initialize Goal "{self.node.unique_name}". Reason: {self.reason}'
+    def suggest_correction(self) -> str:
+        return ""
 
 
-@dataclass
-class EmptyMotionStatechartError(MotionStatechartError):
-    reason: str = field(default="MotionStatechart is empty.", init=False)
+@dataclass(kw_only=True)
+class MotionStatechartError(StatechartError, ABC):
+    """
+    Base class for errors in the motion statechart that concern motion control.
+    """
 
 
-@dataclass
-class NodeAlreadyBelongsToDifferentNodeError(NodeInitializationError):
-    new_node: MotionStatechartNode
-    reason: str = field(init=False)
+@dataclass(kw_only=True)
+class WorldStateArrayReplacedError(MotionStatechartError):
+    """
+    Raised when the world replaced its state array while a motion statechart was
+    compiled against it.
+    """
 
-    def __post_init__(self):
-        if self.new_node.parent_node is not None:
-            parent_name = self.new_node.parent_node.unique_name
-        else:
-            parent_name = "top level of motion statechart"
-        self.reason = (
-            f'Node "{self.new_node.unique_name}" already belongs to "{parent_name}".'
+    compiled_degrees_of_freedom: int
+    """
+    Number of degrees of freedom the motion statechart was compiled against.
+    """
+
+    current_degrees_of_freedom: int
+    """
+    Number of degrees of freedom the world holds now.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The world replaced its state array, which the compiled motion statechart "
+            f"still reads through a memory view of the previous one. It was compiled "
+            f"against {self.compiled_degrees_of_freedom} degrees of freedom and the "
+            f"world now has {self.current_degrees_of_freedom}."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Adding or removing a degree of freedom replaces the state array. Avoid "
+            "such model changes while a motion is running, or re-compile afterwards. "
+            "Re-parenting a branch preserves the degrees of freedom and is safe."
         )
 
 
-@dataclass
-class EndMotionInGoalError(NodeInitializationError):
-    reason: str = field(
-        default="Goals are not allowed to have EndMotion as a child.", init=False
-    )
+@dataclass(kw_only=True)
+class UnexpectedWorldEntityCountError(NodeInitializationError):
+    """
+    Raised when a node searches the world for entities and finds a different number than
+    it can work with.
+    """
+
+    expected_count: int | str
+    """
+    The number of entities the node needs, either as a number or as a textual
+    description of the accepted range.
+    """
+
+    actual_count: int
+    """
+    The number of matching entities that were found in the world.
+    """
+
+    entity_type: type | str | tuple[type, ...]
+    """
+    The type of entity that was searched for.
+    """
+
+    def error_message(self) -> str:
+        return f"Expected {self.expected_count} entities of type {self.entity_type}, but found {self.actual_count}."
+
+    def suggest_correction(self) -> str:
+        return ""
 
 
-@dataclass
-class NodeNotFoundError(MotionStatechartError):
-    name: str
+@dataclass(kw_only=True)
+class EmptyGoalStateError(NodeInitializationError):
+    """
+    Raised when a node is given a goal state that names no degree of freedom.
+    """
 
-    def __post_init__(self):
-        self.message = f"Node '{self.name}' not found in MotionStatechart."
+    def error_message(self) -> str:
+        return "Goal state is empty."
 
-
-@dataclass
-class NotInMotionStatechartError(MotionStatechartError):
-    name: str
-
-    def __post_init__(self):
-        self.message = f"Operation can't be performed because node '{self.name}' does not belong to a MotionStatechart."
+    def suggest_correction(self) -> str:
+        return ""
 
 
-@dataclass
-class InvalidConditionError(MotionStatechartError):
-    condition: TrinaryCondition
-    new_expression: Scalar
+@dataclass(kw_only=True)
+class EmptyDegreesOfFreedomError(NodeInitializationError):
+    """
+    Raised when a node is explicitly given an empty list of degrees of freedom.
+    """
 
-    def __post_init__(self):
-        self.message = f'Invalid {self.condition.kind.name} condition of node "{self.condition.owner.unique_name}": "{self.new_expression}". Reason: "{self.message}"'
+    def error_message(self) -> str:
+        return "Degrees of freedom list is empty."
 
-
-@dataclass
-class InputNotExpressionError(InvalidConditionError):
-    message: str = field(
-        default="Input is not an expression. Did you forget '.observation_variable'?",
-        init=False,
-    )
+    def suggest_correction(self) -> str:
+        return "Pass at least one degree of freedom, or leave it None to use every active degree of freedom in the world."
 
 
-@dataclass
-class SelfInStartConditionError(InvalidConditionError):
-    message: str = field(
-        default=f"Start condition cannot contain the node itself.", init=False
-    )
+@dataclass(kw_only=True)
+class GoalPointsReferenceFrameMismatchError(NodeInitializationError):
+    """
+    Raised when the goal points of a node are expressed in more than one reference
+    frame.
+    """
+
+    reference_frame_a: KinematicStructureEntity
+    """
+    The reference frame of the first goal point.
+    """
+
+    reference_frame_b: KinematicStructureEntity
+    """
+    The reference frame that differs from :attr:`reference_frame_a`.
+    """
+
+    def error_message(self) -> str:
+        return f"All goal points must have the same reference frame, but got {self.reference_frame_a} and {self.reference_frame_b}."
+
+    def suggest_correction(self) -> str:
+        return "Make sure all goal points have the same reference frame."
 
 
-@dataclass
-class NonObservationVariableError(InvalidConditionError):
-    non_observation_variable: FloatVariable
+@dataclass(kw_only=True)
+class MissingErrorSignalError(NodeInitializationError):
+    """
+    Raised when a converging task builds artifacts that carry no error signal.
+    """
 
-    def __post_init__(self):
-        self.message = f'Contains "{self.non_observation_variable}", which is not an observation variable.'
+    def error_message(self) -> str:
+        return (
+            f'Converging task "{self.node.unique_name}" built artifacts without an error '
+            f"signal, so there is nothing to compare against its threshold."
+        )
 
-
-@dataclass
-class MissingContextExtensionError(MotionStatechartError):
-    expected_extension: Type
-
-    def __post_init__(self):
-        self.message = (
-            f'Missing context extension "{self.expected_extension.__name__}".'
+    def suggest_correction(self) -> str:
+        return (
+            "Set MotionNodeArtifacts.error in build_artifacts to the error the task's constraints "
+            "drive to zero."
         )
 
 
-@dataclass
-class DuplicateContextExtensionError(MotionStatechartError):
-    extension_type: Type
+@dataclass(kw_only=True)
+class NoProgressError(MotionStatechartError):
+    """
+    Raised when the watched tasks stopped approaching their goal for too long.
+    """
 
-    def __post_init__(self):
-        self.message = f"Extension of type {self.extension_type.__name__} already exists. You cannot add it twice."
+    progress_monitor: StillProgressing
+    """
+    The monitor that detected the stall.
+    """
+
+    stalled_tasks: list[ConvergingTask] = field(default_factory=list)
+    """
+    The tasks that had stopped approaching their goal when the stall was detected.
+    """
+
+    def error_message(self) -> str:
+        names = ", ".join(task.unique_name for task in self.stalled_tasks)
+        return (
+            f"{names or self.progress_monitor.monitored_node.unique_name} stopped "
+            f"approaching a goal for {self.progress_monitor.timeout}."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Check whether the goal is reachable, whether another task of equal or higher "
+            "weight is opposing it, or whether the robot is at a joint limit."
+        )
+
+
+@dataclass(kw_only=True)
+class InvalidConstraintExpressionShapeError(MotionStatechartError):
+    """
+    Raised when a constraint expression is not a scalar.
+    """
+
+    actual_shape: list[int]
+    """
+    The shape of the offending expression.
+    """
+
+    def error_message(self) -> str:
+        shape_str = " ".join(map(str, self.actual_shape))
+        return f"Constraint expression must have shape (1, 1), has ({shape_str})."
+
+    def suggest_correction(self) -> str:
+        return "Ensure the expression evaluates to a (1, 1) scalar."
+
+
+@dataclass(kw_only=True)
+class UnknownGriplinkActionError(MotionStatechartError):
+    """
+    Raised when a griplink action server task is built for a griplink action it does not
+    build goals for.
+    """
+
+    message_type: type
+    """
+    The griplink action the task was built with.
+    """
+
+    def error_message(self) -> str:
+        return f'Cannot build a goal for the griplink action "{self.message_type.__name__}".'
+
+    def suggest_correction(self) -> str:
+        return "Build the task with Grip, Release, Flexgrip or Flexrelease."
+
+
+@dataclass(kw_only=True)
+class NoGriplinkEndpoint(MotionStatechartError):
+    """
+    Raised when a gripper state has no griplink action server endpoint to command it on.
+    """
+
+    end_effector: EndEffector
+    """
+    The gripper whose state is to be commanded.
+    """
+
+    state_type: GripperState
+    """
+    The gripper state no griplink endpoint serves.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The gripper '{self.end_effector.name}' has no griplink endpoint to "
+            f"command the state {self.state_type.name}."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Command a gripper state the gripper declares an endpoint for, or add an "
+            "endpoint for this gripper and state."
+        )
+
+
+@dataclass(kw_only=True)
+class GriplinkParameterOutOfRangeError(MotionStatechartError):
+    """
+    Raised when a griplink parameter lies outside the interval the gripper accepts.
+    """
+
+    parameter_name: str
+    """
+    The name of the offending parameter.
+    """
+
+    value: float
+    """
+    The value the parameter was given.
+    """
+
+    lower_bound: float
+    """
+    The smallest value the gripper accepts.
+    """
+
+    upper_bound: float
+    """
+    The largest value the gripper accepts.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"Griplink parameter {self.parameter_name} is {self.value}, outside the "
+            f"valid interval [{self.lower_bound}..{self.upper_bound}]."
+        )
+
+    def suggest_correction(self) -> str:
+        return f"Choose a {self.parameter_name} within the valid interval."
+
+
+@dataclass(kw_only=True)
+class ActionClientTypeMismatchError(MotionStatechartError):
+    """
+    Raised when an action topic is requested with a different message type than the one
+    its cached action client was created with.
+    """
+
+    action_topic: str
+    """
+    The action topic that was requested with two different message types.
+    """
+
+    existing_message_type: type
+    """
+    The message type the cached action client for this topic was created with.
+    """
+
+    requested_message_type: type
+    """
+    The message type that was requested for this topic instead.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Action topic "{self.action_topic}" was already used with message type '
+            f'"{self.existing_message_type.__name__}", but is now requested with '
+            f'"{self.requested_message_type.__name__}".'
+        )
+
+    def suggest_correction(self) -> str:
+        return "Use a unique action_topic per message type."
+
+
+@dataclass(kw_only=True)
+class RobotWithoutMobileBaseError(MotionStatechartError):
+    """
+    Raised when a goal is to drive the mobile base of a robot that has none.
+    """
+
+    robot: AbstractRobot
+    """
+    The robot without a mobile base.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.robot.name} has no mobile base to drive."
+
+    def suggest_correction(self) -> str:
+        return "Move the base of this robot with a goal that needs no mobile base."
+
+
+@dataclass(kw_only=True)
+class MarkerPublishingThreadEndedError(DataclassException):
+    """
+    Raised when markers are submitted for publishing after the thread publishing them
+    ended because publishing raised; the exception it raised is the cause.
+    """
+
+    def error_message(self) -> str:
+        return (
+            "The thread publishing the debug markers ended, so no submitted marker "
+            "would ever be published."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Read the cause of this error, often a ROS node that was destroyed while "
+            "it still published. Publishing starts again with the next compiled "
+            "statechart."
+        )

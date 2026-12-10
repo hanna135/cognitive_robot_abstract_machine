@@ -6,46 +6,28 @@ import weakref
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache, wraps
-from typing import List
+from pathlib import Path
+from typing_extensions import Any, ClassVar
 
 from krrood.class_diagrams.mocking import MockedModule, MockedClass
+from platformdirs import user_cache_dir
 
-try:
-    from ament_index_python import PackageNotFoundError
-except ModuleNotFoundError:
-    PackageNotFoundError = None
 from xml.etree import ElementTree as ET
 
-from typing_extensions import Any, Tuple, ClassVar, Type
 
-
-class IDGenerator:
+def create_cache_dir(folder_name: str) -> Path:
     """
-    A class that generates incrementing, unique IDs and caches them for every object this is called on.
+    Returns a directory inside the user's cache that downloaded and generated data can be
+    kept in, creating it if it does not exist yet.
+
+    :param folder_name: The name of the directory inside the package's cache.
+    :return: The path of the directory.
     """
+    package_name = __package__.split(".", 1)[0]
 
-    _counter = 0
-    """
-    The counter of the unique IDs.
-    """
-
-    def __init__(self):
-        self._counter = 0
-        self._by_obj = weakref.WeakKeyDictionary()  # type: ignore[var-annotated]
-
-    def __call__(self, obj: Any) -> int:
-        """
-        Creates a unique ID and caches it for every object this is called on.
-
-        :param obj: The object to generate a unique ID for, must be hashable.
-        :return: The unique ID.
-        """
-        try:
-            return self._by_obj[obj]
-        except KeyError:
-            self._counter += 1
-            self._by_obj[obj] = self._counter
-            return self._counter
+    cache_dir = Path(user_cache_dir(package_name)) / folder_name
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
 
 
 class suppress_stdout_stderr(object):
@@ -83,7 +65,7 @@ class suppress_stdout_stderr(object):
 
 
 def hacky_urdf_parser_fix(
-        urdf: str, blacklist: Tuple[str] = ("transmission", "gazebo")
+    urdf: str, blacklist: tuple[str] = ("transmission", "gazebo")
 ) -> str:
     # Parse input string
     root = ET.fromstring(urdf)
@@ -109,24 +91,6 @@ def robot_name_from_urdf_string(urdf_string: str) -> str:
     return urdf_string.split('robot name="')[1].split('"')[0]
 
 
-def copy_lru_cache(maxsize=None, typed=False):
-    def decorator(func):
-        cached_func = lru_cache(maxsize=maxsize, typed=typed)(func)
-
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            result = cached_func(*args, **kwargs)
-            return deepcopy(result)
-
-        # Preserve lru_cache methods
-        wrapper.cache_info = cached_func.cache_info
-        wrapper.cache_clear = cached_func.cache_clear
-
-        return wrapper
-
-    return decorator
-
-
 def bpy_installed() -> bool:
     try:
         import bpy
@@ -145,32 +109,6 @@ def rclpy_installed() -> bool:
         return False
 
 
-def tracy_installed() -> bool:
-    try:
-        from ament_index_python.packages import get_package_share_directory
-
-        pkg_name = "iai_tracy_description"
-
-        if get_package_share_directory(pkg_name):
-            return True
-        return False
-    except (ImportError, PackageNotFoundError, ValueError):
-        return False
-
-
-def hsrb_installed() -> bool:
-    try:
-        from ament_index_python.packages import get_package_share_directory
-
-        pkg_name = "hsr_description"
-
-        if get_package_share_directory(pkg_name):
-            return True
-        return False
-    except (ImportError, PackageNotFoundError, ValueError):
-        return False
-
-
 def type_string_to_type(type_string: str) -> type:
     """
     Convert a string representation of a type to the actual type.
@@ -183,7 +121,7 @@ def type_string_to_type(type_string: str) -> type:
     return getattr(module, class_name)
 
 
-def camel_case_split(word: str) -> List[str]:
+def camel_case_split(word: str) -> list[str]:
     """
     :param word: The word to split
     :return: A set of strings where each string is a camel case split of the original word
@@ -203,6 +141,7 @@ class MockedNodeClass(MockedClass):
     """
     Mocked class for Node in rclpy
     """
+
     ...
 
 
@@ -211,7 +150,8 @@ class MockedNodeModule(MockedModule):
     """
     Mocked module for rclpy.node.
     """
-    Node: Type[MockedNodeClass] = MockedNodeClass
+
+    Node: type[MockedNodeClass] = MockedNodeClass
     """
     A mocked Node class.
     """
@@ -222,6 +162,7 @@ class MockedRCLPY(MockedModule):
     """
     Mocked module for rclpy.
     """
+
     node: ClassVar[MockedNodeModule] = MockedNodeModule()
 
 

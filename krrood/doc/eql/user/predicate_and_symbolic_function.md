@@ -29,7 +29,7 @@ One of the most useful built-in predicates is `HasType`, which checks if a varia
 from krrood.entity_query_language.predicate import HasType
 
 # Filter 'v' to only include objects that are instances of 'Handle'
-query = entity(v).where(HasType(v, ExampleHandle))
+query = entity(v).where(HasType(variable=v, types_=ExampleHandle))
 ```
 
 ```{hint}
@@ -58,6 +58,21 @@ EQL provides a built-in {py:func}`~krrood.entity_query_language.predicate.length
 checking the size of collections.
 ```
 
+:::{warning}
+Symbolic attribute access covers **regular** attributes only. Dunder names (e.g. `variable.__name__`)
+are *not* resolved symbolically — they are reserved for Python's own protocols, so intercepting them
+would break `copy`, pickling, and debugging. To read a dunder-named member of a matched object inside
+a query, wrap the access in a `@symbolic_function`:
+
+```python
+@symbolic_function
+def class_name(cls: type) -> str:
+    return cls.__name__
+
+query = entity(v).where(class_name(v).startswith("C"))
+```
+:::
+
 ## Full Example: Custom Logic
 
 Let's define a custom predicate and a symbolic function to find robots with specific capabilities.
@@ -66,6 +81,12 @@ Let's define a custom predicate and a symbolic function to find robots with spec
 from dataclasses import dataclass
 from krrood.entity_query_language.factories import variable, entity, an, Symbol
 from krrood.entity_query_language.predicate import symbolic_function, Predicate
+from krrood.entity_query_language.verbalization.vocabulary.parts_of_speech import (
+    Adjective,
+    Copula,
+    Noun,
+    clause,
+)
 
 @dataclass
 class ExampleRobot(Symbol):
@@ -85,12 +106,17 @@ class ExampleIsOverloaded(Predicate):
         # This is where the actual logic happens during evaluation
         return calculate_stress(self.robot.load) > self.limit
 
+    @classmethod
+    def _verbalization_fragment_(cls, *, fields):
+        # How a query states this predicate: "<robot> is overloaded"
+        return clause(Noun(content=fields["robot"]), Copula(), Adjective(word="overloaded"))
+
 # Data
 robots = [ExampleRobot("Heavy", 8.0), ExampleRobot("Light", 2.0)]
 r = variable(ExampleRobot, domain=robots)
 
 # Query using custom logic
-query = an(entity(r).where(ExampleIsOverloaded(r)))
+query = an(entity(r).where(ExampleIsOverloaded(robot=r)))
 
 for robot in query.evaluate():
     print(f"Overloaded Robot: {robot.name} (Load: {robot.load})")

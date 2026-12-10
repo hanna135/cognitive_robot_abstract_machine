@@ -26,8 +26,9 @@ class QPALMInfo(IntEnum):
 
 class QPSolverQPalm(QPSolver[QPDataTwoSidedInequality]):
     """
-    min_x 0.5 x^T Q x + q^T x
-    s.t.  lb <= Ax <= ub
+    min_x 0.5 x^T Q x + q^T x s.t.
+
+    lb <= Ax <= ub
     https://github.com/kul-optec/QPALM
     """
 
@@ -37,7 +38,7 @@ class QPSolverQPalm(QPSolver[QPDataTwoSidedInequality]):
     settings.eps_rel = 1e-8
     settings.nonconvex = False
 
-    def solver_call(self, qp_data: QPDataTwoSidedInequality) -> np.ndarray:
+    def solver_call(self, *, qp_data: QPDataTwoSidedInequality) -> np.ndarray:
         data = qpalm.Data(
             qp_data.inequality_matrix.shape[1], qp_data.inequality_matrix.shape[0]
         )
@@ -51,9 +52,9 @@ class QPSolverQPalm(QPSolver[QPDataTwoSidedInequality]):
         solver.solve()
         if solver.info.status_val != QPALMInfo.SOLVED:
             raise InfeasibleException(
-                f"Failed to solve qp: {str(QPALMInfo(solver.info.status_val))}"
+                solver_status=str(QPALMInfo(solver.info.status_val))
             )
         return solver.solution.x
 
-    def solver_call_explicit_interface(self, qp_data: QPDataExplicit) -> np.ndarray:
-        return self.solver_call(qp_data.to_two_sided_inequality())
+    def solver_call_explicit_interface(self, *, qp_data: QPDataExplicit) -> np.ndarray:
+        return self.solver_call(qp_data=qp_data.to_two_sided_inequality())

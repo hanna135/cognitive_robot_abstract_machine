@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tarec"
+version = "0.0.0"
+description = "The plans, environments and statistics of the bachelor thesis built on coraplex."
+readme = "README.md"
+authors = [{ name = "Hanna Becker" }]
+license = "LGPL-3.0-only"
+requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3",
+]
+keywords = ["robotics"]
+dependencies = [
+    "coraplex>=26.10.0",
+    "cramph>=26.10.0",
+    "krrood>=26.10.0",
+    "krrood_spatial_math>=26.10.0",
+    "matplotlib",
+    "numpy",
+    "probabilistic_model>=26.10.0",
+    "rustworkx",
+    "scipy",
+    "semantic_digital_twin>=26.10.0",
+    "typing_extensions>=4.10.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["tarec*"]
+
+[tool.setuptools.package-data]
+"tarec.own_environments" = ["*.urdf"]
+
+[dependency-groups]
+workspace = [
+    "coraplex",
+    "cramph",
+    "krrood",
+    "krrood_spatial_math",
+    "probabilistic_model",
+    "semantic_digital_twin",
+]

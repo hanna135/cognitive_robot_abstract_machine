@@ -35,6 +35,7 @@ The example below shows such a query.
 from random_events.set import SetElement, Set
 from random_events.variable import Symbolic, Continuous, Integer
 from random_events.product_algebra import Event, SimpleEvent
+from random_events.plotting import EventPlotter
 from random_events.interval import *
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -81,7 +82,7 @@ possible_world = np.array([[Color.BLUE, Shape.CIRCLE]])
 print(f"p({color.name}={possible_world[0, 0]}, {shape.name}={possible_world[0, 1]}) = {distribution.likelihood(possible_world)}")
 ```
 
-In the abstract interface to probabilistic models in this package, the likelihood query is implemented [here](https://probabilistic-model.readthedocs.io/en/latest/autoapi/probabilistic_model/probabilistic_model/index.html#probabilistic_model.probabilistic_model.ProbabilisticModel.likelihood).
+In the abstract interface to probabilistic models in this package, the likelihood query is implemented [here](https://cram2.github.io/cognitive_robot_abstract_machine/probabilistic_model/autoapi/probabilistic_model/probabilistic_model/index.html#probabilistic_model.probabilistic_model.ProbabilisticModel.likelihood).
 
 
 ## Maximum Likelihood Estimate
@@ -195,7 +196,7 @@ While this definition may be a bit weird to think about,
 it essentially says that marginal queries are integrations over axis aligned bounding boxes. 
 Furthermore, marginal queries can also contain (partial) point descriptions, just as in the likelihood. 
 
-[This tutorial](https://random-events.readthedocs.io/en/latest/conceptual_guide.html) dives deeper in the product 
+[This tutorial](https://cram2.github.io/cognitive_robot_abstract_machine/random_events/conceptual_guide.html) dives deeper in the product 
 algebra that is constructed by the marginal query class. 
 
 (chapter:conditionals)=
@@ -207,7 +208,7 @@ We can construct such a thing by invoking the `truncated` method with the corres
 
 ```{code-cell} ipython3
 event = SimpleEvent.from_data({sepal_length: closed(6, 7)}).as_composite_set()
-distribution, probability = distribution.truncated(event)
+distribution = distribution.truncated(event).distribution
 fig = go.Figure(distribution.plot(), distribution.plotly_layout())
 fig.show()
 ```
@@ -217,7 +218,7 @@ zoomed in version of the original distribution.
 The resulting type of distribution is not a Gaussian distribution anymore, but a truncated Gaussian distribution. 
 The probability of the event that the sepal length is between 6 and 7 cm is now $100\%$. 
 Since the truncated Gaussian is a much more complicated object than the ordinary Gaussian distribution, y
-ou can read more about it [here](https://probabilistic-model.readthedocs.io/en/latest/examples/truncated_gaussians.html).
+ou can read more about it [here](https://cram2.github.io/cognitive_robot_abstract_machine/probabilistic_model/truncated_gaussian.html).
 
 ```{code-cell} ipython3
 distribution.probability(event)
@@ -322,7 +323,7 @@ However, the mode is more accurately described as the set of points with the hig
 
 ```{code-cell} ipython3
 condition = closed(-float("inf"), -1) | closed(1, float("inf"))
-distribution, _ = distribution.truncated(SimpleEvent.from_data({distribution.variables[0]: condition}).as_composite_set())
+distribution = distribution.truncated(SimpleEvent.from_data({distribution.variables[0]: condition}).as_composite_set()).distribution
 go.Figure(distribution.plot(), distribution.plotly_layout()).show()
 ```
 
@@ -432,7 +433,7 @@ We can now calculate the probability that $x_1 \in (0.5, 1.)
 event = SimpleEvent.from_data({x1: closed(0.25, 1.), x2: closed(0., 1.)}).as_composite_set()
 monte_carlo_probability = sum([event.contains(sample) for sample in samples]) / len(samples)
 
-fig.add_traces(event.plot())
+fig.add_traces(EventPlotter(event).plot())
 fig.show()
 
 print("Monte Carlo Probability:", monte_carlo_probability)
@@ -457,7 +458,7 @@ I recommend [this Monte Carlo Integration example](https://en.wikipedia.org/wiki
 ## Practical Example
 
 In practice, probabilities can be used in robotics. 
-Consider the kitchen scenario from the [product algebra notebook](https://random-events.readthedocs.io/en/latest/conceptual_guide.html#application).
+Consider the kitchen scenario from the [product algebra notebook](https://cram2.github.io/cognitive_robot_abstract_machine/random_events/conceptual_guide.html#application).
 
 ```{code-cell} ipython3
 
@@ -473,7 +474,7 @@ center_island = SimpleEvent.from_data({x: closed(2, 4), y: closed(3, 5)}).as_com
 
 occupied_spaces = refrigerator | top_kitchen_island | left_cabinets | center_island
 free_space = kitchen - occupied_spaces
-fig = go.Figure(free_space.plot(), free_space.plotly_layout())
+fig = go.Figure(EventPlotter(free_space).plot(), EventPlotter(free_space).plotly_layout())
 fig.show()
 ```
 
@@ -501,7 +502,8 @@ Hence, we need to condition our probability distribution on the free space of th
 We can do this by invoking the `truncated` method of the distribution object.
 
 ```{code-cell} ipython3
-distribution, _ = p_xy.truncated(free_space)
+distribution = p_xy.truncated(free_space).distribution
+
 fig = go.Figure(distribution.plot(number_of_samples=500), distribution.plotly_layout())
 fig.show()
 ```

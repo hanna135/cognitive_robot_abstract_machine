@@ -26,7 +26,7 @@ Architecture Overview
 
 CRAM consists of the following sub-packages:
 
--  `PyCRAM <https://cram2.github.io/cognitive_robot_abstract_machine/pycram>`__:
+-  `CoraPlex <https://cram2.github.io/cognitive_robot_abstract_machine/coraplex>`__:
    is the central control unit of the CRAM architecture. It
    interprets and executes high-level action plans using the
    CRAM plan language (CPL).
@@ -41,6 +41,10 @@ CRAM consists of the following sub-packages:
    is a Python library for motion control for robots. It uses constraint-
    and optimization-based task-space control to control the whole
    body of a robot.
+
+-  `cramph <https://cram2.github.io/cognitive_robot_abstract_machine/cramph>`__
+   is a generic statechart engine. Giskardpy composes its motions
+   out of cramph statecharts.
 
 -  `KRROOD <https://cram2.github.io/cognitive_robot_abstract_machine/krrood>`__
    is a Python framework that integrates symbolic knowledge
@@ -57,8 +61,8 @@ CRAM consists of the following sub-packages:
    Events <https://cram2.github.io/cognitive_robot_abstract_machine/random_events>`__
    is a Python library to provide a simple and flexible way to generate events that are suitable for probabilistic reasoning.
 
-.. mermaid:: img/architecture_diagram.mmd
-    :caption: Architecture Diagram
+.. image:: img/cronut.svg
+    :alt: Architecture Diagram
 
 .. _ref-to-installation:
 
@@ -170,13 +174,13 @@ Research & Publications
   generalized action plans,” Cognitive Systems Research, vol. 92, p.
   101375, Sep. 2025, doi: 10.1016/j.cogsys.2025.101375.
 | [4] J. Dech, A. Bassiouny, T. Schierenbeck, V. Hassouna, L. Krohm, and
-  D. Prüsser, PyCRAM: A Python framework for cognition-enbabled robtics.
-  (2025). [Online]. Available: https://github.com/cram2/pycram
+  D. Prüsser, CoraPlex: A Python framework for cognition-enbabled robtics.
+  (2025). [Online]. Available: https://github.com/cram2/coraplex
 | [5] T. Schierenbeck, probabilistic_model: A Python package for
   probabilistic models. (Jul. 01, ). [Online]. Available:
-  https://github.com/tomsch420/probabilistic_model
+  https://github.com/cram2/cognitive_robot_abstract_machine
 | [6] T. Schierenbeck, Random-Events. (Apr. 01, 2002). [Online].
-  Available: https://github.com/tomsch420/random-events
+  Available: https://github.com/cram2/cognitive_robot_abstract_machine
 | [7] S. Stelter, “A Robot-Agnostic Kinematic Control Framework: Task
   Composition via Motion Statecharts and Linear Model Predictive
   Control,” Universität Bremen, 2025. doi: 10.26092/ELIB/3743.

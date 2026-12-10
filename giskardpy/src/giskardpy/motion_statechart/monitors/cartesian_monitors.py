@@ -1,231 +1,274 @@
+"""
+Monitors observing whether the tip of a kinematic chain has reached a goal.
+"""
+
+from __future__ import annotations
+
+from abc import ABC
 from dataclasses import dataclass
-from typing import List
 
 import krrood.symbolic_math.symbolic_math as sm
-from giskardpy.motion_statechart.graph_node import MotionStatechartNode
-from semantic_digital_twin.spatial_types import (
-    Point3,
-    Vector3,
-    RotationMatrix,
-    HomogeneousTransformationMatrix,
+from cramph.node import EndedByOwner, NodeArtifacts
+from giskardpy.motion_statechart.graph_node import (
+    BindsGoalReferenceFrame,
+    MotionStatechartNode,
 )
-from semantic_digital_twin.world_description.connections import OmniDrive
-from semantic_digital_twin.world_description.world_entity import Body
+from giskardpy.motion_statechart.mixins import (
+    HasGoalOrientationParameter,
+    HasGoalPointParameter,
+    HasGoalPoseParameter,
+    HasKinematicChainParameter,
+    HasPositionThresholdParameter,
+    HasOrientationThresholdParameter,
+    HasPointingAxisParameter,
+    HasReferenceNormalParameter,
+    HasThresholdParameter,
+    HasTipNormalParameter,
+)
+from krrood_spatial_math.spatial_types import Vector3, Point3
+from semantic_digital_twin.world_description.world_entity import (
+    KinematicStructureEntity,
+)
+
+# %% goals given in a frame that may move
 
 
-@dataclass
-class InWorldSpace(MotionStatechartNode):
-    tip_link: Body
-    xyz: List[float]
+@dataclass(eq=False, repr=False, kw_only=True)
+class RootRelativeGoalMonitor(
+    EndedByOwner,
+    MotionStatechartNode,
+    BindsGoalReferenceFrame,
+    HasKinematicChainParameter,
+    ABC,
+):
+    """
+    A monitor observing the tip of :attr:`kinematic_chain` against a goal whose frame is
+    read relative to its root.
+    """
 
-    def __post_init__(self):
-        self.joint: OmniDrive = context.world.get_connections_by_type(OmniDrive)[0]
-        self.drive_link = self.joint.child
-        self.tip_link = self.tip_link
-        self.map = self.joint.parent
+    @property
+    def goal_binding_root(self) -> KinematicStructureEntity:
+        return self.kinematic_chain.root
 
-        map_T_tip = context.world._forward_kinematic_manager.compose_expression(
-            self.map, self.tip_link
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class PoseReached(
+    RootRelativeGoalMonitor,
+    HasGoalPoseParameter,
+    HasPositionThresholdParameter,
+    HasOrientationThresholdParameter,
+):
+    """
+    Observes ``True`` once the tip link has reached :attr:`goal_pose` within the
+    position and orientation thresholds.
+    """
+
+    @property
+    def goal_reference_frame(self) -> KinematicStructureEntity:
+        return self.goal_pose.reference_frame
+
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: Artifacts observing whether the tip is within
+            :attr:`position_threshold` of the goal position and within
+            :attr:`orientation_threshold` of the goal orientation.
+        """
+        root_T_goal = self.root_T_goal_reference_frame @ self.goal_pose
+        root_T_current = self.context.world.compose_forward_kinematics_expression(
+            self.kinematic_chain.root, self.kinematic_chain.tip
         )
-        map_T_drive = context.world._forward_kinematic_manager.compose_expression(
-            self.map, self.drive_link
+        distance_to_goal = root_T_goal.position.euclidean_distance(
+            root_T_current.position
         )
-
-        # project to floor
-        map_T_tip.z = 0
-
-        error = map_T_tip.to_position() - map_T_drive.to_position()
-        error.vis_frame = self.drive_link
-        context.context.add_debug_expression(f"{self.name}/error", error)
-        self.observation_expression = sm.logic_and(
-            sm.abs(error.x) <= self.xyz[0],
-            sm.abs(error.y) <= self.xyz[1],
-        )
-
-
-@dataclass
-class PoseReached(MotionStatechartNode):
-    root_link: Body
-    tip_link: Body
-    goal_pose: HomogeneousTransformationMatrix
-    position_threshold: float = 0.01
-    orientation_threshold: float = 0.01
-    absolute: bool = False
-
-    def __post_init__(self):
-        if self.absolute:
-            root_T_goal = context.world.transform(
-                target_frame=self.root_link, spatial_object=self.goal_pose
-            )
-        else:
-            root_T_x = context.world._forward_kinematic_manager.compose_expression(
-                self.root_link, self.goal_pose.reference_frame
-            )
-            root_T_goal = root_T_x @ self.goal_pose
-            root_T_goal = self.update_expression_on_starting(root_T_goal)
-
-        # %% position error
-        r_P_g = root_T_goal.to_position()
-        r_P_c = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
-        ).to_position()
-        distance_to_goal = r_P_g.euclidean_distance(r_P_c)
         position_reached = distance_to_goal < self.position_threshold
 
-        # %% orientation error
-        r_R_g = root_T_goal.to_rotation_matrix()
-        r_R_c = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
-        ).to_rotation_matrix()
-        rotation_error = r_R_c.rotational_error(r_R_g)
+        rotation_error = root_T_current.rotation_matrix.rotational_distance(
+            root_T_goal.rotation_matrix
+        )
         orientation_reached = sm.abs(rotation_error) < self.orientation_threshold
 
-        self.observation_expression = sm.logic_and(
-            position_reached, orientation_reached
+        return NodeArtifacts(
+            observation=sm.logic_and(position_reached, orientation_reached)
         )
 
 
-@dataclass
-class PositionReached(MotionStatechartNode):
-    root_link: Body
-    tip_link: Body
-    goal_point: Point3
-    threshold: float = 0.01
-    absolute: bool = False
+@dataclass(eq=False, repr=False, kw_only=True)
+class PositionReached(
+    RootRelativeGoalMonitor, HasGoalPointParameter, HasThresholdParameter
+):
+    """
+    Observes ``True`` once the tip link is within :attr:`threshold` meters of
+    :attr:`goal_point`.
+    """
 
-    def __post_init__(self):
-        if self.absolute:
-            root_P_goal = context.world.transform(
-                target_frame=self.root_link, spatial_object=self.goal_point
-            )
-        else:
-            root_P_x = context.world._forward_kinematic_manager.compose_expression(
-                self.root_link, self.goal_point.reference_frame
-            )
-            root_P_goal = root_P_x.dot(self.goal_point)
-            root_P_goal = self.update_expression_on_starting(root_P_goal)
+    @property
+    def goal_reference_frame(self) -> KinematicStructureEntity:
+        return self.goal_point.reference_frame
 
-        r_P_c = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
-        ).to_position()
-        distance_to_goal = root_P_goal.euclidean_distance(r_P_c)
-        self.observation_expression = distance_to_goal < self.threshold
-
-
-@dataclass
-class OrientationReached(MotionStatechartNode):
-    root_link: Body
-    tip_link: Body
-    goal_orientation: RotationMatrix
-    threshold: float = 0.01
-    absolute: bool = False
-
-    def __post_init__(self):
-        if self.absolute:
-            r_R_g = context.world.transform(
-                target_frame=self.root_link, spatial_object=self.goal_orientation
-            )
-        else:
-            root_T_x = context.world._forward_kinematic_manager.compose_expression(
-                self.root_link, self.goal_orientation.reference_frame
-            )
-            root_R_goal = root_T_x @ self.goal_orientation
-            r_R_g = self.update_expression_on_starting(root_R_goal)
-
-        r_R_c = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
-        ).to_rotation_matrix()
-        rotation_error = r_R_c.rotational_error(r_R_g)
-        self.observation_expression = sm.abs(rotation_error) < self.threshold
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: Artifacts observing whether the tip is within :attr:`threshold` of
+            :attr:`goal_point`.
+        """
+        root_P_goal = self.root_T_goal_reference_frame @ self.goal_point
+        root_P_current = self.context.world.compose_forward_kinematics_expression(
+            self.kinematic_chain.root, self.kinematic_chain.tip
+        ).position
+        distance_to_goal = root_P_goal.euclidean_distance(root_P_current)
+        return NodeArtifacts(observation=distance_to_goal < self.threshold)
 
 
-@dataclass
-class PointingAt(MotionStatechartNode):
-    tip_link: Body
-    goal_point: Point3
-    root_link: Body
-    pointing_axis: Vector3
-    threshold: float = 0.01
+@dataclass(eq=False, repr=False, kw_only=True)
+class OrientationReached(
+    RootRelativeGoalMonitor, HasGoalOrientationParameter, HasThresholdParameter
+):
+    """
+    Observes ``True`` once the orientation of the tip link is within :attr:`threshold`
+    radians of :attr:`goal_orientation`.
+    """
 
-    def __post_init__(self):
-        self.root_P_goal_point = context.world.transform(
-            target_frame=self.root_link, spatial_object=self.goal_point
+    @property
+    def goal_reference_frame(self) -> KinematicStructureEntity:
+        return self.goal_orientation.reference_frame
+
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: Artifacts observing whether the tip is turned less than
+            :attr:`threshold` away from :attr:`goal_orientation`.
+        """
+        root_R_goal = self.root_T_goal_reference_frame @ self.goal_orientation
+        root_R_current = self.context.world.compose_forward_kinematics_expression(
+            self.kinematic_chain.root, self.kinematic_chain.tip
+        ).rotation_matrix
+        rotation_error = root_R_current.rotational_distance(root_R_goal)
+        return NodeArtifacts(observation=sm.abs(rotation_error) < self.threshold)
+
+
+# %% goals given in a fixed frame
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class PointingAt(
+    EndedByOwner,
+    MotionStatechartNode,
+    HasKinematicChainParameter,
+    HasGoalPointParameter,
+    HasPointingAxisParameter,
+    HasThresholdParameter,
+):
+    """
+    Observes ``True`` once the pointing axis of the tip link passes within
+    :attr:`threshold` meters of :attr:`goal_point`.
+    """
+
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: Artifacts observing whether the line along :attr:`pointing_axis` from
+            the tip passes within :attr:`threshold` of :attr:`goal_point`.
+        """
+        root_P_goal_point = self.context.world.transform(
+            target_frame=self.kinematic_chain.root, spatial_object=self.goal_point
         )
 
-        tip_V_pointing_axis = context.world.transform(
-            target_frame=self.tip_link, spatial_object=self.pointing_axis
+        tip_V_pointing_axis = self.context.world.transform(
+            target_frame=self.kinematic_chain.tip, spatial_object=self.pointing_axis
         )
         tip_V_pointing_axis.scale(1)
-        root_T_tip = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
+        root_T_tip = self.context.world.compose_forward_kinematics_expression(
+            self.kinematic_chain.root, self.kinematic_chain.tip
         )
-        root_P_tip = root_T_tip.to_position()
-
+        root_P_tip = root_T_tip.position
         root_V_pointing_axis = root_T_tip.dot(tip_V_pointing_axis)
-        root_V_pointing_axis.vis_frame = self.tip_link
-        distance = self.root_P_goal_point.distance_point_to_line(
-            frame_P_line_point=root_P_tip,
-            frame_V_line_direction=root_V_pointing_axis,
+
+        _, distance = root_P_goal_point.project_to_line(
+            line_point=root_P_tip, line_direction=root_V_pointing_axis
         )
-        expr = sm.abs(distance) < self.threshold
-        self.observation_expression = expr
+        return NodeArtifacts(observation=sm.abs(distance) < self.threshold)
 
 
-@dataclass
-class VectorsAligned(MotionStatechartNode):
-    root_link: Body
-    tip_link: Body
-    goal_normal: Vector3
-    tip_normal: Vector3
-    threshold: float = 0.01
+@dataclass(eq=False, repr=False, kw_only=True)
+class VectorsAligned(
+    EndedByOwner,
+    MotionStatechartNode,
+    HasKinematicChainParameter,
+    HasTipNormalParameter,
+    HasReferenceNormalParameter,
+    HasThresholdParameter,
+):
+    """
+    Observes ``True`` once :attr:`tip_normal` is aligned with :attr:`reference_normal`
+    within :attr:`threshold` radians.
+    """
 
-    def __post_init__(self):
-        self.tip_V_tip_normal = context.world.transform(
-            target_frame=self.tip_link, spatial_object=self.tip_normal
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: Artifacts observing whether the angle between :attr:`tip_normal` and
+            :attr:`reference_normal` is below :attr:`threshold`.
+        """
+        tip_V_tip_normal = self.context.world.transform(
+            target_frame=self.kinematic_chain.tip, spatial_object=self.tip_normal
         )
-        self.tip_V_tip_normal.scale(1)
+        tip_V_tip_normal.scale(1)
 
-        self.root_V_root_normal = context.world.transform(
-            target_frame=self.root_link, spatial_object=self.goal_normal
+        root_V_root_normal = self.context.world.transform(
+            target_frame=self.kinematic_chain.root, spatial_object=self.reference_normal
         )
-        self.root_V_root_normal.scale(1)
+        root_V_root_normal.scale(1)
 
-        root_R_tip = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
-        ).to_rotation_matrix()
-        root_V_tip_normal = root_R_tip.dot(self.tip_V_tip_normal)
-        error = root_V_tip_normal.angle_between_vector(self.root_V_root_normal)
-        expr = error < self.threshold
-        self.observation_expression = expr
+        root_R_tip = self.context.world.compose_forward_kinematics_expression(
+            self.kinematic_chain.root, self.kinematic_chain.tip
+        ).rotation_matrix
+        root_V_tip_normal = root_R_tip.dot(tip_V_tip_normal)
+        error = root_V_tip_normal.angle_between(root_V_root_normal)
+        return NodeArtifacts(observation=error < self.threshold)
 
 
-@dataclass
-class DistanceToLine(MotionStatechartNode):
-    root_link: Body
-    tip_link: Body
+@dataclass(eq=False, repr=False, kw_only=True)
+class DistanceToLine(
+    EndedByOwner,
+    MotionStatechartNode,
+    HasKinematicChainParameter,
+    HasThresholdParameter,
+):
+    """
+    Observes ``True`` once the tip link is within :attr:`threshold` meters of the line
+    segment centered at ``center_point`` along ``line_axis``.
+    """
+
     center_point: Point3
-    line_axis: Vector3
-    line_length: float
-    threshold: float = 0.01
+    """
+    Center of the line segment.
+    """
 
-    def __post_init__(self):
-        root_P_current = context.world._forward_kinematic_manager.compose_expression(
-            self.root_link, self.tip_link
-        ).to_position()
-        root_V_line_axis = context.world.transform(
-            target_frame=self.root_link, spatial_object=self.line_axis
+    line_axis: Vector3
+    """
+    Direction of the line segment.
+    """
+
+    line_length: float
+    """
+    Length of the line segment.
+    """
+
+    def build_artifacts(self) -> NodeArtifacts:
+        """
+        :return: Artifacts observing whether the tip is within :attr:`threshold` of the
+            line segment of :attr:`line_length` centred on :attr:`center_point`.
+        """
+        root_P_current = self.context.world.compose_forward_kinematics_expression(
+            self.kinematic_chain.root, self.kinematic_chain.tip
+        ).position
+        root_V_line_axis = self.context.world.transform(
+            target_frame=self.kinematic_chain.root, spatial_object=self.line_axis
         )
         root_V_line_axis.scale(1)
-        root_P_center = context.world.transform(
-            target_frame=self.root_link, spatial_object=self.center_point
+        root_P_center = self.context.world.transform(
+            target_frame=self.kinematic_chain.root, spatial_object=self.center_point
         )
         root_P_line_start = root_P_center + root_V_line_axis * (self.line_length / 2)
         root_P_line_end = root_P_center - root_V_line_axis * (self.line_length / 2)
 
-        distance, closest_point = sm.distance_point_to_line_segment(
-            frame_P_current=root_P_current,
-            frame_P_line_start=root_P_line_start,
-            frame_P_line_end=root_P_line_end,
+        distance, _ = root_P_current.distance_to_line_segment(
+            root_P_line_start, root_P_line_end
         )
-        expr = distance < self.threshold
-        self.observation_expression = expr
+        return NodeArtifacts(observation=distance < self.threshold)

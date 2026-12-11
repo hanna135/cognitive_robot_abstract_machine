@@ -68,26 +68,23 @@ class ScoringCase:
         return self.expected_score / self.expected_duration
 
 
-# %% tasks updated to a later belief
+# %% tasks whose belief grows after they were set up
 
 
 def set_table_after_perceiving_the_last_two_items(
     household: ScoringHousehold,
 ) -> Task:
     """
-    :return: Set Table set up with six breakfast items found, then updated to all eight.
+    :return: Set Table set up with six breakfast items found, after which the robot
+        perceives the remaining two.
     """
     task = household.set_table_task(
         perceived=household.breakfast_items()[:6],
         reachable=household.breakfast_items()[:6],
         objects_on_table=[],
     )
-    task.update_to_current_world_state(
-        household.world,
-        household.breakfast_items(),
-        household.breakfast_items(),
-        household.surface_cache(surface=household.dining_table, objects_on_surface=[]),
-    )
+    task.belief.perceived_objects.extend(household.breakfast_items()[6:])
+    task.belief.reachable_objects.extend(household.breakfast_items()[6:])
     return task
 
 
@@ -96,22 +93,15 @@ def clean_table_after_perceiving_the_remaining_object(
 ) -> Task:
     """
     :return: Clean Table set up with two of the three objects on the table perceived,
-        then updated to all three.
+        after which the robot perceives the third.
     """
-    objects_on_table = [household.plate, household.knife, household.cup]
     task = household.clean_table_task(
         perceived=[household.plate, household.cup],
         reachable=[household.plate, household.cup],
-        objects_on_table=objects_on_table,
+        objects_on_table=[household.plate, household.knife, household.cup],
     )
-    task.update_to_current_world_state(
-        household.world,
-        objects_on_table,
-        objects_on_table,
-        household.surface_cache(
-            surface=household.dining_table, objects_on_surface=objects_on_table
-        ),
-    )
+    task.belief.perceived_objects.append(household.knife)
+    task.belief.reachable_objects.append(household.knife)
     return task
 
 
@@ -119,7 +109,8 @@ def load_dishwasher_after_perceiving_two_more_dishes(
     household: ScoringHousehold,
 ) -> Task:
     """
-    :return: Load Dishwasher set up with one dish found, then updated to three.
+    :return: Load Dishwasher set up with one dish found, after which the robot perceives
+        two more, neither of them in the rack.
     """
     task = household.load_dishwasher_task(
         dishes=[household.bowl],
@@ -127,17 +118,11 @@ def load_dishwasher_after_perceiving_two_more_dishes(
         reachable=[household.bowl, household.dishwasher_tab],
         objects_in_rack=[],
     )
-    dishes = [household.bowl, household.plate, household.spoon]
-    perceived = [*dishes, household.dishwasher_tab]
-    task.update_to_current_world_state(
-        household.world,
-        perceived,
-        perceived,
-        surface_cache={},
-        support_cache=household.rack_support_cache(
-            perceived=perceived, objects_in_rack=[]
-        ),
-        required_objects=dishes,
+    new_dishes = [household.plate, household.spoon]
+    task.belief.perceived_objects.extend(new_dishes)
+    task.belief.reachable_objects.extend(new_dishes)
+    task.belief.support_cache.update(
+        household.rack_support_cache(perceived=new_dishes, objects_in_rack=[])
     )
     return task
 
@@ -146,20 +131,20 @@ def unload_dishwasher_after_perceiving_a_second_dish(
     household: ScoringHousehold,
 ) -> Task:
     """
-    :return: Unload Dishwasher set up with one dish found, then updated to two.
+    :return: Unload Dishwasher set up with one dish found, after which the robot
+        perceives a second one in the rack.
     """
     task = household.unload_dishwasher_task(
         dishes=[household.plate],
         perceived=[household.plate],
         reachable=[household.plate],
     )
-    dishes = [household.plate, household.bowl]
-    task.update_to_current_world_state(
-        household.world,
-        dishes,
-        reachable_objects=dishes,
-        surface_cache={},
-        required_objects=dishes,
+    task.belief.perceived_objects.append(household.bowl)
+    task.belief.reachable_objects.append(household.bowl)
+    task.belief.support_cache.update(
+        household.rack_support_cache(
+            perceived=[household.bowl], objects_in_rack=[household.bowl]
+        )
     )
     return task
 

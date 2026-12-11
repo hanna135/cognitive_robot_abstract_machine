@@ -1,647 +1,928 @@
+"""
+The household tasks the robot detects, scored as the theoretical model of the thesis
+defines: a task's feasibility is the weighted share of its preconditions and constraints
+that hold in the robot's belief, its score is the feasibility times its reward, and its
+normalized score is the score per second of its expected duration.
+"""
+
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-from typing_extensions import Any
-from contextlib import contextmanager
+from dataclasses import dataclass, field
 
+from typing_extensions import Self, TYPE_CHECKING
 
-from tarec.actions.predicate_mock import (
-    is_empty,
-    semantic_annotations_on_surface_cached,
-    is_supported_by_surface_cached,
+from krrood.patterns.classproperty import classproperty
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Banana,
+    Bowl,
+    Bread,
+    Cup,
+    Cutlery,
+    DishwasherTab,
+    Knife,
+    Milk,
+    Plate,
+    Spoon,
 )
-from semantic_digital_twin.exceptions import SemanticAnnotationNotInWorldError
-from semantic_digital_twin.semantic_annotations.mixins import HasSupportingSurface
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Bowl, Plate, Spoon, Knife, Cup, Milk, \
-    Banana, Bread, Cutlery, Table, DishwasherTab
-from semantic_digital_twin.world import World
-from semantic_digital_twin.world_description.world_entity import SemanticAnnotation
+from tarec.actions.predicate_mock import (
+    is_supported_by_surface_cached,
+    semantic_annotations_on_surface_cached,
+)
+from tarec.classes_and_methods.triggers import (
+    DishwasherExists,
+    FurnitureLookedAt,
+    HumanNear,
+    MealTime,
+    Negation,
+    ObjectSeenOnTable,
+    TriggerCondition,
+    TriggerContext,
+)
 
-### Rewards #########################################
-REWARD_PER_OBJECT = 200
-REWARD_CUTTLERY = 50
-REWARD_PLATE = 100
-REWARD_NAVIGATE_TO_TABLE = 15
-REWARD_PICK_DISHWASHER_TAB = 100
-REWARD_DISHWASHER_TAB_INTO_SLOT = 160
-REWARD_PULL_PUSH_DISHWASHER_RACK = 100
-REWARD_OPEN_CLOSE_DISHWASHER = 200
-
-BONUS_REWARD_PER_OBJECT_OUT_OF_OR_IN_DISHWASHER = 70
-
-### Duration ########################################
-DURATION_PER_OBJECT = 30
-DURATION_HANDLE_DISHWASHER = 60
+if TYPE_CHECKING:
+    from semantic_digital_twin.semantic_annotations.mixins import HasSupportingSurface
+    from semantic_digital_twin.world import World
+    from semantic_digital_twin.world_description.world_entity import (
+        SemanticAnnotation,
+    )
 
 
-#####################################################
+# %% belief
 
-class Task(ABC):
-    name: str
-    required_objects: list
-    perceived_objects: list[SemanticAnnotation]
-    reachable_objects: list[SemanticAnnotation]
-    reward: float
-    duration: float
+
+@dataclass(kw_only=True)
+class Belief:
+    """
+    What the robot knows about the world, which is the world state the tasks are scored
+    in.
+
+    The lists are shared with whoever perceives, so a task always reads the latest
+    belief.
+    """
+
     world: World
     """
-    expected time needed for the task in seconds
+    The world the robot acts in.
+    """
+
+    perceived_objects: list[SemanticAnnotation]
+    """
+    The objects the robot has perceived.
+    """
+
+    reachable_objects: list[SemanticAnnotation]
+    """
+    The perceived objects the robot can reach.
+    """
+
+    misplaced_objects: list[SemanticAnnotation]
+    """
+    The perceived objects that are not where they belong.
+    """
+
+    surface_cache: dict[str, list[SemanticAnnotation]]
+    """
+    The objects found on each supporting surface, by the surface's name.
+    """
+
+    support_cache: dict[tuple[str, str], bool]
+    """
+    Whether an object is supported by a surface, by the names of the two.
+    """
+
+    def is_perceived(self, *, annotation: SemanticAnnotation) -> bool:
+        """
+        :param annotation: An object.
+        :return: Whether the robot has perceived it.
+        """
+        return annotation in self.perceived_objects
+
+    def is_reachable(self, *, annotation: SemanticAnnotation) -> bool:
+        """
+        :param annotation: An object.
+        :return: Whether the robot has perceived it and can reach it.
+        """
+        return annotation in self.reachable_objects
+
+    def perceived_instances(
+        self, *, annotation_type: type[SemanticAnnotation]
+    ) -> list[SemanticAnnotation]:
+        """
+        :param annotation_type: A kind of object.
+        :return: The perceived objects of that kind, in the order they were perceived.
+        """
+        return [
+            annotation
+            for annotation in self.perceived_objects
+            if isinstance(annotation, annotation_type)
+        ]
+
+    def perceived_objects_on_surface(
+        self, *, surface: HasSupportingSurface
+    ) -> list[SemanticAnnotation]:
+        """
+        :param surface: A supporting surface.
+        :return: The perceived objects standing on it, each once.
+        """
+        objects_on_surface = semantic_annotations_on_surface_cached(
+            surface, self.world, self.surface_cache
+        )
+        return list(
+            dict.fromkeys(
+                annotation
+                for annotation in objects_on_surface
+                if self.is_perceived(annotation=annotation)
+            )
+        )
+
+    def is_supported_by(
+        self, *, annotation: SemanticAnnotation, surface: HasSupportingSurface
+    ) -> bool:
+        """
+        :param annotation: An object.
+        :param surface: A supporting surface.
+        :return: Whether the object rests on the surface.
+        """
+        return is_supported_by_surface_cached(annotation, surface, self.support_cache)
+
+
+# %% conditions
+
+
+@dataclass(kw_only=True)
+class WeightedCondition(ABC):
+    """
+    A precondition or constraint of a task together with how much it counts towards the
+    task's feasibility.
+    """
+
+    weight: float
+    """
+    The importance of the condition, relative to the other conditions of the task.
     """
 
     @abstractmethod
-    def precondition(self) -> list[bool]:
+    def holds(self, *, belief: Belief) -> bool:
         """
-        each precondition is stored as bool. E.g. preconditions: precond1(), precond2(), precond3(), ... is safed as
-        list [bool of precond1, bool of precond2, bool of precond3, ...]
+        :param belief: What the robot knows about the world.
+        :return: Whether the condition holds in that belief.
         """
-        pass
 
-    def preconditions_helper(self):
-        preconditions = []
-        for obj in self.required_objects:
-            if obj in self.perceived_objects:
-                preconditions.append(True)
-            else:
-                preconditions.append(False)
 
-        return preconditions
+@dataclass(kw_only=True)
+class ObjectPerceived(WeightedCondition):
+    """
+    A required object has been perceived.
+    """
+
+    annotation: SemanticAnnotation
+    """
+    The required object.
+    """
+
+    def holds(self, *, belief: Belief) -> bool:
+        return belief.is_perceived(annotation=self.annotation)
+
+
+@dataclass(kw_only=True)
+class ObjectReachable(WeightedCondition):
+    """
+    A required object can be reached.
+    """
+
+    annotation: SemanticAnnotation
+    """
+    The required object.
+    """
+
+    def holds(self, *, belief: Belief) -> bool:
+        return belief.is_reachable(annotation=self.annotation)
+
+
+@dataclass(kw_only=True)
+class KindPerceived(WeightedCondition):
+    """
+    An object of a required kind has been perceived.
+    """
+
+    annotation_type: type[SemanticAnnotation]
+    """
+    The required kind of object.
+    """
+
+    def holds(self, *, belief: Belief) -> bool:
+        return bool(belief.perceived_instances(annotation_type=self.annotation_type))
+
+
+@dataclass(kw_only=True)
+class KindReachable(WeightedCondition):
+    """
+    The first perceived object of a required kind can be reached.
+    """
+
+    annotation_type: type[SemanticAnnotation]
+    """
+    The required kind of object.
+    """
+
+    def holds(self, *, belief: Belief) -> bool:
+        instances = belief.perceived_instances(annotation_type=self.annotation_type)
+        if not instances:
+            return False
+        return belief.is_reachable(annotation=instances[0])
+
+
+@dataclass(kw_only=True)
+class TableIsEmpty(WeightedCondition):
+    """
+    No perceived object stands on a table.
+    """
+
+    table: HasSupportingSurface
+    """
+    The table.
+    """
+
+    def holds(self, *, belief: Belief) -> bool:
+        return not belief.perceived_objects_on_surface(surface=self.table)
+
+
+@dataclass(kw_only=True)
+class DishwasherIsEmpty(WeightedCondition):
+    """
+    No perceived object rests in the dishwasher rack.
+    """
+
+    dishwasher_rack: HasSupportingSurface
+    """
+    The rack of the dishwasher.
+    """
+
+    def holds(self, *, belief: Belief) -> bool:
+        return not any(
+            belief.is_supported_by(annotation=annotation, surface=self.dishwasher_rack)
+            for annotation in belief.perceived_objects
+        )
+
+
+# %% scoring model
+
+
+@dataclass(kw_only=True)
+class RulebookPoints:
+    """
+    The points of the RoboCup@Home Pick and Place Challenge the rewards are made of.
+    """
+
+    per_object: float = 200
+    """
+    Recognizing, picking up on the first attempt and placing one object.
+    """
+
+    per_cutlery: float = 50
+    """
+    The bonus for transporting one piece of cutlery to or from a table.
+    """
+
+    per_plate: float = 100
+    """
+    The bonus for transporting one plate to or from a table.
+    """
+
+    navigating_to_table: float = 15
+    """
+    Navigating to the table, awarded once per table task.
+    """
+
+    per_dishwasher_object: float = 70
+    """
+    The bonus for placing one object into, or taking it out of, the dishwasher.
+    """
+
+    picking_dishwasher_tab: float = 100
+    """
+    Picking up the dishwasher tab.
+    """
+
+    inserting_dishwasher_tab: float = 160
+    """
+    Putting the dishwasher tab into its slot.
+    """
+
+    handling_dishwasher_rack: float = 100
+    """
+    Pulling out and pushing in the dishwasher rack.
+    """
+
+    handling_dishwasher_door: float = 200
+    """
+    Opening and closing the dishwasher door.
+    """
+
+
+@dataclass(kw_only=True)
+class DurationEstimate:
+    """
+    The time, in seconds, the steps of a task are expected to take.
+    """
+
+    per_object: float = 30
+    """
+    Transporting one object.
+    """
+
+    per_dishwasher_operation: float = 60
+    """
+    Closing the dishwasher.
+    """
+
+
+@dataclass(kw_only=True)
+class FeasibilityWeights:
+    """
+    The importance weights of the preconditions and constraints.
+    """
+
+    object_perceived: float = 1
+    """
+    A required object has been perceived.
+    """
+
+    object_reachable: float = 0.5
+    """
+    A required object can be reached.
+    """
+
+    table_empty: float = 3
+    """
+    The table to set is empty.
+    """
+
+    dishwasher_empty: float = 3
+    """
+    The dishwasher to load is empty.
+    """
+
+    dishwasher_tab_perceived: float = 2
+    """
+    A dishwasher tab has been perceived.
+    """
+
+    dishwasher_tab_reachable: float = 0.5
+    """
+    The dishwasher tab can be reached.
+    """
+
+
+@dataclass(kw_only=True)
+class ScoringModel:
+    """
+    The points, durations and weights a task is scored with.
+    """
+
+    points: RulebookPoints = field(default_factory=RulebookPoints)
+    """
+    The points the rewards are made of.
+    """
+
+    durations: DurationEstimate = field(default_factory=DurationEstimate)
+    """
+    The time the steps of a task take.
+    """
+
+    weights: FeasibilityWeights = field(default_factory=FeasibilityWeights)
+    """
+    The weights of the preconditions and constraints.
+    """
+
+
+# %% task
+
+
+@dataclass(kw_only=True)
+class Task(ABC):
+    """
+    A household task the robot detected, scored in the robot's current belief.
+    """
+
+    belief: Belief
+    """
+    What the robot knows about the world.
+    """
+
+    scoring_model: ScoringModel = field(default_factory=ScoringModel)
+    """
+    The points, durations and weights the task is scored with.
+    """
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """
+        :return: The name that identifies the task among the detected tasks.
+        """
+
+    @property
+    @abstractmethod
+    def required_objects(
+        self,
+    ) -> list[SemanticAnnotation] | list[type[SemanticAnnotation]]:
+        """
+        :return: The objects the task needs, or the kinds of object it needs one of
+            each.
+        """
 
     @abstractmethod
-    def effect(self):
-
-        pass
-
-    @abstractmethod
-    def constraints(self) -> list[bool]:
-        pass
-
-    def constraints_helper(self) -> list[bool]:
-        constraints = []
-
-        for obj in self.required_objects:
-            if obj in self.reachable_objects:
-                constraints.append(True)
-            else:
-                constraints.append(False)
-
-        return constraints
+    def precondition(self) -> list[WeightedCondition]:
+        """
+        :return: The preconditions of the task.
+        """
 
     @abstractmethod
+    def constraints(self) -> list[WeightedCondition]:
+        """
+        :return: The constraints on executing the task.
+        """
+
+    @property
+    @abstractmethod
+    def reward(self) -> float:
+        """
+        :return: The points the task is worth when it is fully feasible.
+        """
+
+    @property
+    @abstractmethod
+    def duration(self) -> float:
+        """
+        :return: The time, in seconds, the task is expected to take.
+        """
+
+    @classmethod
+    @abstractmethod
+    def independent_trigger(cls, *, context: TriggerContext) -> list[TriggerCondition]:
+        """
+        :param context: What the triggers read.
+        :return: The predicates of the trigger that refer to no particular object.
+        """
+
+    @classmethod
+    @abstractmethod
+    def object_triggered_tasks(cls, *, context: TriggerContext) -> list[Self]:
+        """
+        :param context: What the triggers read.
+        :return: A task for every binding of objects that satisfies the object type
+            specific part of the trigger.
+        """
+
+    @classmethod
+    def triggered_tasks(cls, *, context: TriggerContext) -> list[Self]:
+        """
+        :param context: What the triggers read.
+        :return: The tasks of this kind the context activates: none unless every
+            condition of the independent trigger holds, otherwise the object triggered
+            ones.
+        """
+        if not all(
+            condition.holds(context=context)
+            for condition in cls.independent_trigger(context=context)
+        ):
+            return []
+        return cls.object_triggered_tasks(context=context)
+
     def calculate_feasibility(self) -> float:
-        pass
-
-    def calculate_feasibility_helper(self, weight_list_preconditions: list, weight_list_constraints) -> float:
-        weight = []
-        weight.extend(weight_list_preconditions)
-        weight.extend(weight_list_constraints)
-
-        all_elem = []
-        all_elem.extend(self.precondition())
-        all_elem.extend(self.constraints())
-
-        weight_max = 0
-        weight_sum = 0
-        index = 0
-        for elem in all_elem:
-            weight_max += weight[index]
-            if elem:
-                weight_sum += weight[index]
-            else:
-                pass
-            index += 1
-
-        if weight_max == 0:
-            res = 0
-        else:
-            res = weight_sum / weight_max
-        return res
+        """
+        :return: The weighted share of the preconditions and constraints that hold,
+            and *0* for a task without any.
+        """
+        conditions = [*self.precondition(), *self.constraints()]
+        total_weight = sum(condition.weight for condition in conditions)
+        if total_weight == 0:
+            return 0.0
+        satisfied_weight = sum(
+            condition.weight
+            for condition in conditions
+            if condition.holds(belief=self.belief)
+        )
+        return satisfied_weight / total_weight
 
     def calculate_current_score(self) -> float:
+        """
+        :return: The reward weighted with the feasibility.
+        """
         return self.reward * self.calculate_feasibility()
 
     def calculate_current_score_normalized(self) -> float:
-        return self.calculate_current_score()/self.duration
+        """
+        :return: The current score per second of the expected duration.
+        """
+        return self.calculate_current_score() / self.duration
 
+
+@dataclass(kw_only=True)
+class ObjectTask(Task, ABC):
+    """
+    A task that needs particular objects, each of which has to be perceived and
+    reachable.
+    """
+
+    @property
     @abstractmethod
-    def update_to_current_world_state(self, **kwargs) -> None:
-        pass
+    def required_objects(self) -> list[SemanticAnnotation]: ...
 
-
-
-
-class PutAwayObjectTask(Task):
-
-    def __init__(self, name : str, required_objects : list[SemanticAnnotation], world: World, perceived_objects : list[SemanticAnnotation], reachable_objects: list[SemanticAnnotation]):
-        ## different for all instances of this task ##
-        self.name = name
-        self.required_objects = required_objects
-
-        ## set for all instances of this task ##
-        self.reward = REWARD_PER_OBJECT
-        self.duration = DURATION_PER_OBJECT
-
-        ## world stuff ##
-        self.world = world
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-
-    def precondition(self):
-        return self.preconditions_helper()
-
-    def constraints(self):
-        return self.constraints_helper()
-
-    def effect(self):
-        # TODO
-        pass
-
-    def calculate_feasibility(self):
+    def required_objects_perceived(self) -> list[WeightedCondition]:
         """
-        weight: 1 for each precondition
-        weight: 0.5 for object constraints
+        :return: For each required object, that it has been perceived.
         """
-        preconditions = self.precondition()
-        constraints = self.constraints()
-
-        weight_preconditions = []
-        weight_constraints = []
-        for i in range(len(preconditions)):
-            weight_preconditions.append(float(1))
-        for j in range(len(constraints)):
-            weight_constraints.append(float(0.5))
-
-        return self.calculate_feasibility_helper(weight_preconditions, weight_constraints)
-
-
-    def update_to_current_world_state(self, world: World, perceived_objects : list[SemanticAnnotation], reachable_objects: list[SemanticAnnotation]):
-        self.world = world
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-
-
-class SetTableTask(Task):
-    preconditions : list[Any]
-    table : Table
-    def __init__(
-        self,
-        name: str,
-        table: Table,
-        world: World,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        surface_cache: dict | None = None,
-    ):
-        ## different for all instances of this task ##
-        self.name = name
-        self.table = table
-
-        ## set for all instances of this task ##
-        self.required_objects = [Bowl, Plate, Spoon, Knife, Cup, Milk, Banana, Bread]
-
-        self.reward = REWARD_PER_OBJECT * len(self.required_objects) + REWARD_CUTTLERY + REWARD_CUTTLERY + REWARD_PLATE + REWARD_NAVIGATE_TO_TABLE # 50 for each thing of cutlery and 100 for plate
-
-        self.duration = 0
-        for ob in self.required_objects:
-            for obj in perceived_objects:
-                if isinstance(obj, ob):
-                    self.duration = self.duration + DURATION_PER_OBJECT
-                    break
-
-        ## world stuff ##
-        self.world = world
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.surface_cache = surface_cache
-
-    def precondition(self):
-        preconditions = []
-
-        preconditions.append(
-            is_empty(
-                self.table,
-                self.perceived_objects,
-                self.world,
-                self.surface_cache,
+        return [
+            ObjectPerceived(
+                annotation=annotation,
+                weight=self.scoring_model.weights.object_perceived,
             )
+            for annotation in self.required_objects
+        ]
+
+    def constraints(self) -> list[WeightedCondition]:
+        return [
+            ObjectReachable(
+                annotation=annotation,
+                weight=self.scoring_model.weights.object_reachable,
+            )
+            for annotation in self.required_objects
+        ]
+
+
+# %% put away object
+
+
+@dataclass(kw_only=True)
+class PutAwayObjectTask(ObjectTask):
+    """
+    Bring a misplaced object to where it belongs.
+    """
+
+    misplaced_object: SemanticAnnotation
+    """
+    The object to put away.
+    """
+
+    @classmethod
+    def independent_trigger(cls, *, context: TriggerContext) -> list[TriggerCondition]:
+        return []
+
+    @classmethod
+    def object_triggered_tasks(cls, *, context: TriggerContext) -> list[Self]:
+        """
+        :return: A task for every misplaced object.
+        """
+        return [
+            cls(belief=context.belief, misplaced_object=misplaced_object)
+            for misplaced_object in context.belief.misplaced_objects
+        ]
+
+    @property
+    def name(self) -> str:
+        return f"put_away_object_task_{self.misplaced_object.name.name}"
+
+    @property
+    def required_objects(self) -> list[SemanticAnnotation]:
+        return [self.misplaced_object]
+
+    def precondition(self) -> list[WeightedCondition]:
+        return self.required_objects_perceived()
+
+    @property
+    def reward(self) -> float:
+        return self.scoring_model.points.per_object
+
+    @property
+    def duration(self) -> float:
+        return self.scoring_model.durations.per_object
+
+
+# %% table tasks
+
+
+@dataclass(kw_only=True)
+class TableTask(Task, ABC):
+    """
+    A task that transports objects to or from a table.
+    """
+
+    table: HasSupportingSurface
+    """
+    The table.
+    """
+
+    @classproperty
+    def meal_hours(cls) -> tuple[int, ...]:
+        """
+        :return: The hours of the day meals are eaten in.
+        """
+        return 9, 13, 19
+
+    @classmethod
+    def object_triggered_tasks(cls, *, context: TriggerContext) -> list[Self]:
+        """
+        :return: The task for the dining table.
+        """
+        return [cls(belief=context.belief, table=context.dining_table)]
+
+    def table_reward(self, *, objects: int, cutlery: int, plates: int) -> float:
+        """
+        :param objects: How many objects the task transports.
+        :param cutlery: How many of them are cutlery.
+        :param plates: How many of them are plates.
+        :return: The points for transporting them and navigating to the table.
+        """
+        points = self.scoring_model.points
+        return (
+            objects * points.per_object
+            + cutlery * points.per_cutlery
+            + plates * points.per_plate
+            + points.navigating_to_table
         )
 
-        for obj in self.required_objects:
-            found = False
-            for ob in self.perceived_objects:
-                if isinstance(ob, obj):
-                    found = True
-                    preconditions.append(True)
-                    break
-            if not found:
-                preconditions.append(False)
 
-        return preconditions
+@dataclass(kw_only=True)
+class SetTableTask(TableTask):
+    """
+    Set a table for breakfast with one object of each kind breakfast needs.
+    """
 
-    def constraints(self):
-        constraints = []
-
-        for obj in self.required_objects:
-            found = False
-            for ob in self.perceived_objects:
-                if isinstance(ob, obj):
-                    found = True
-                    constraints.append(ob in self.reachable_objects)
-                    break
-            if not found:
-                constraints.append(False)
-
-        return constraints
-
-    def effect(self):
-        # TODO
-        pass
-
-    def calculate_feasibility(self):
+    @classproperty
+    def required_kinds(cls) -> list[type[SemanticAnnotation]]:
         """
-        weight: 3 for each precondition - table empty
-        weight: 1 for each precondition - object exists
-        weight: 0.5 for object constraints
+        :return: The kinds of object a set table has one of each.
         """
-        constraints = self.constraints()
+        return [Bowl, Plate, Spoon, Knife, Cup, Milk, Banana, Bread]
 
-        weight_preconditions = []
-        weight_constraints = []
-        for i in range(len(self.precondition())):
-            if i == 0:
-                weight_preconditions.append(3)
-            else:
-                weight_preconditions.append(float(1))
-        for j in range(len(constraints)):
-            weight_constraints.append(float(0.5))
-
-        return self.calculate_feasibility_helper(weight_preconditions, weight_constraints)
-
-    def update_to_current_world_state(
-        self,
-        world: World,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        surface_cache: dict | None = None,
-    ):
-        self.world = world
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.surface_cache = surface_cache
-
-        self.duration = 0
-        for ob in self.required_objects:
-            for obj in perceived_objects:
-                if isinstance(obj, ob):
-                    self.duration = self.duration + DURATION_PER_OBJECT
-                    break
-
-
-class CleanTableTask(Task):
-    table: Table
-
-    def __init__(
-        self,
-        name: str,
-        table: Table,
-        world: World,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        surface_cache: dict | None = None,
-    ):
-        ## different for all instances of this task ##
-        self.name = name
-
-        ## world stuff ##
-        self.world = world
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.required_objects = []
-        self.table = table
-        self.surface_cache = surface_cache
-
-        ## set for all instances of this task ##
-        objects_on_table = semantic_annotations_on_surface_cached(table, world, self.surface_cache)
-        for obj in objects_on_table:
-            if obj in self.perceived_objects:
-                self.required_objects.append(obj)
-
-        self._calculate_reward_and_duration()
-
-    def precondition(self):
-        return self.preconditions_helper()
-
-    def constraints(self):
-        return self.constraints_helper()
-
-    def effect(self):
-        # TODO
-        pass
-
-    def calculate_feasibility(self):
+    @classmethod
+    def independent_trigger(cls, *, context: TriggerContext) -> list[TriggerCondition]:
         """
-        weight: 1 for each precondition
-        weight: 0.5 for object constraints
+        :return: That it is meal time, no human is near and the robot has looked at the
+            dining table.
         """
-        weight_preconditions = []
-        weight_constraints = []
+        return [
+            MealTime(time=context.set_table_time, meal_hours=cls.meal_hours),
+            Negation(condition=HumanNear()),
+            FurnitureLookedAt(furniture_name=context.dining_table.name.name),
+        ]
 
-        for i in range(len(self.precondition())):
-            weight_preconditions.append(float(1))
-        for j in range(len(self.constraints())):
-            weight_constraints.append(float(0.5))
+    @property
+    def name(self) -> str:
+        return f"set_table_task_{self.table.name.name}"
 
-        return self.calculate_feasibility_helper(weight_preconditions, weight_constraints)
+    @property
+    def required_objects(self) -> list[type[SemanticAnnotation]]:
+        return self.required_kinds
 
+    def precondition(self) -> list[WeightedCondition]:
+        weights = self.scoring_model.weights
+        return [
+            TableIsEmpty(table=self.table, weight=weights.table_empty),
+            *(
+                KindPerceived(annotation_type=kind, weight=weights.object_perceived)
+                for kind in self.required_kinds
+            ),
+        ]
 
-    def update_to_current_world_state(
-        self,
-        world: World,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        surface_cache: dict | None = None,
-    ):
-        self.world = world
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.surface_cache = surface_cache
-        self.required_objects = []
-
-        ## set for all instances of this task ##
-        objects_on_table = semantic_annotations_on_surface_cached(self.table, world, self.surface_cache)
-        for obj in objects_on_table:
-            if obj in self.perceived_objects:
-                if not (obj in self.required_objects):
-                    self.required_objects.append(obj)
-
-        self._calculate_reward_and_duration()
-
-    def _calculate_reward_and_duration(self):
-        cutlery = []
-        plates = []
-        for obj in self.required_objects:
-            if isinstance(obj, Cutlery):
-                cutlery.append(obj)
-            if isinstance(obj, Plate):
-                plates.append(obj)
-
-        self.reward = REWARD_PER_OBJECT * len(self.required_objects) + len(cutlery) * REWARD_CUTTLERY + len(plates) * REWARD_PLATE + REWARD_NAVIGATE_TO_TABLE
-        self.duration = DURATION_PER_OBJECT * len(self.required_objects)
-
-
-class LoadDishwasherTask(Task):
-
-    def __init__(
-        self,
-        name: str,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        location_dishes: HasSupportingSurface,
-        world: World,
-        surface_cache: dict | None = None,
-        support_cache: dict | None = None,
-        required_objects: list[SemanticAnnotation] | None = None,
-    ):
-        self.location_dishes = location_dishes      # where the dishes are that are supposed to be put away (e.g. kitchen counter)
-        self.name = name
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.required_objects = [] if required_objects is None else list(required_objects)
-        self.world = world
-        self.surface_cache = surface_cache
-        self.support_cache = support_cache
-
-        self.dishwasher_tab = None
-        for ob in perceived_objects:
-            if isinstance(ob, DishwasherTab):
-                self.dishwasher_tab = ob
-
-        if required_objects is None:
-
-            objects_on_counter = semantic_annotations_on_surface_cached(
-                location_dishes,
-                world,
-                self.surface_cache,
+    def constraints(self) -> list[WeightedCondition]:
+        return [
+            KindReachable(
+                annotation_type=kind,
+                weight=self.scoring_model.weights.object_reachable,
             )
+            for kind in self.required_kinds
+        ]
 
-            for obj in objects_on_counter:
-                if (obj in self.perceived_objects) and isinstance(obj, (Cutlery, Plate, Cup, Bowl)) and not obj.clean:
-                    self.required_objects.append(obj)
-
-        self._calculate_reward_and_duration()
-
-
-
-    def precondition(self):
-        preconditions = []
-
-        # Dishwasher rack has to be empty with respect to already perceived objects.
-        dishwasher_rack = self.world.get_semantic_annotation_by_name("dishwasher_rack")
-        dishwasher_rack_empty = True
-        for annotation in self.perceived_objects:
-            if is_supported_by_surface_cached(
-                annotation,
-                dishwasher_rack,
-                self.support_cache,
-            ):
-                dishwasher_rack_empty = False
-                break
-        preconditions.append(dishwasher_rack_empty)
-
-        if self.dishwasher_tab is not None:
-            preconditions.append(True)
-        else:
-            preconditions.append(False)
-
-        for obj in self.required_objects:
-            preconditions.append(True)
-        return preconditions
-
-    def constraints(self):
-        # last constraint for dishwasher tab:
-        # True, if dishwasher tab is reachable
-        # False, if dishwasher tab unreachable or not perceived
-        if self.dishwasher_tab is not None:
-            dishwasher_tab_bool = (self.dishwasher_tab in self.reachable_objects)
-        else:
-            dishwasher_tab_bool = False
-
-        list_const = self.constraints_helper()
-        list_const.append(dishwasher_tab_bool)
-        return list_const
-
-    def effect(self):
-        # TODO
-        pass
-
-    def calculate_feasibility(self):
-        """
-        weight: 3 for precondition dishwasher empty
-        weight: 2 for precondition dishwasher tab is there
-        weight: 1 for each precondition object exists
-        weight: 0.5 for object constraints
-        """
-        weight_preconditions = []
-        weight_constraints = []
-
-        for i in range(len(self.precondition())):
-            if i == 0:
-                weight_preconditions.append(float(3))
-            elif i == 1:
-                weight_preconditions.append(float(2))
-            else:
-                weight_preconditions.append(float(1))
-
-        for j in range(len(self.constraints())):
-            weight_constraints.append(float(0.5))
-
-        return self.calculate_feasibility_helper(weight_preconditions, weight_constraints)
-
-
-    def update_to_current_world_state(
-        self,
-        world: World,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        surface_cache: dict | None = None,
-        support_cache: dict | None = None,
-        required_objects: list[SemanticAnnotation] | None = None,
-    ):
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.required_objects = []
-        self.world = world
-        self.surface_cache = surface_cache
-        self.support_cache = support_cache
-
-        self.dishwasher_tab = None
-        for ob in perceived_objects:
-            if isinstance(ob, DishwasherTab):
-                self.dishwasher_tab = ob
-
-        if required_objects is not None:
-            self.required_objects = list(required_objects)
-            self._calculate_reward_and_duration()
-            return
-
-        objects_on_counter = semantic_annotations_on_surface_cached(
-            self.location_dishes,
-            world,
-            self.surface_cache,
+    @property
+    def reward(self) -> float:
+        return self.table_reward(
+            objects=len(self.required_kinds),
+            cutlery=sum(issubclass(kind, Cutlery) for kind in self.required_kinds),
+            plates=sum(issubclass(kind, Plate) for kind in self.required_kinds),
         )
-        self.required_objects = []
 
-        for obj in objects_on_counter:
-            if (obj in self.perceived_objects) and isinstance(obj, (Cutlery, Plate, Cup, Bowl)):
-                self.required_objects.append(obj)
-
-        self._calculate_reward_and_duration()
-
-    def _calculate_reward_and_duration(self):
-        self.reward = (len(self.required_objects) * REWARD_PER_OBJECT
-                       + len(self.required_objects) * BONUS_REWARD_PER_OBJECT_OUT_OF_OR_IN_DISHWASHER
-                       + REWARD_PICK_DISHWASHER_TAB + REWARD_DISHWASHER_TAB_INTO_SLOT + REWARD_PULL_PUSH_DISHWASHER_RACK
-                       + REWARD_OPEN_CLOSE_DISHWASHER)
-        self.duration = DURATION_PER_OBJECT * len(self.required_objects) + DURATION_HANDLE_DISHWASHER
+    @property
+    def duration(self) -> float:
+        """
+        Only the kinds of which an object has been found are transported, so only they
+        take time.
+        """
+        found_kinds = sum(
+            bool(self.belief.perceived_instances(annotation_type=kind))
+            for kind in self.required_kinds
+        )
+        return found_kinds * self.scoring_model.durations.per_object
 
 
-class UnloadDishwasherTask(Task):
-    world : World
+@dataclass(kw_only=True)
+class CleanTableTask(TableTask, ObjectTask):
+    """
+    Clear a table of every perceived object on it.
+    """
 
-    def __init__(
-        self,
-        name: str,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        world: World,
-        surface_cache: dict | None = None,
-        required_objects: list[SemanticAnnotation] | None = None,
-    ):
-        self.name = name
-        self.perceived_objects = perceived_objects
-        self.reachable_objects = reachable_objects
-        self.required_objects = [] if required_objects is None else list(required_objects)
-        self.world = world
-        self.surface_cache = surface_cache
-        self.dishwasher_rack = None
+    @classmethod
+    def independent_trigger(cls, *, context: TriggerContext) -> list[TriggerCondition]:
+        """
+        :return: That it is not meal time, no human is near, the latest perception
+            shows an object on the dining table and the robot has looked at the table.
+        """
+        return [
+            Negation(
+                condition=MealTime(
+                    time=context.clean_table_time, meal_hours=cls.meal_hours
+                )
+            ),
+            Negation(condition=HumanNear()),
+            ObjectSeenOnTable(table=context.dining_table),
+            FurnitureLookedAt(furniture_name=context.dining_table.name.name),
+        ]
 
-        try:
-            self.dishwasher_rack = world.get_semantic_annotation_by_name("dishwasher_rack")
-            if not isinstance(self.dishwasher_rack, HasSupportingSurface):
-                raise Exception("dishwasher_rack needs to be of type HasSupportingSurface")
-        except SemanticAnnotationNotInWorldError:
-            raise Exception("no semantic annotation named dishwasher_rack")
+    @property
+    def name(self) -> str:
+        return f"clean_table_task_{self.table.name.name}"
 
-        if required_objects is None:
-            objects_in_dishwasher = semantic_annotations_on_surface_cached(
-                self.dishwasher_rack,
-                world,
-                self.surface_cache,
+    @property
+    def required_objects(self) -> list[SemanticAnnotation]:
+        return self.belief.perceived_objects_on_surface(surface=self.table)
+
+    def precondition(self) -> list[WeightedCondition]:
+        return self.required_objects_perceived()
+
+    @property
+    def reward(self) -> float:
+        required_objects = self.required_objects
+        return self.table_reward(
+            objects=len(required_objects),
+            cutlery=sum(isinstance(obj, Cutlery) for obj in required_objects),
+            plates=sum(isinstance(obj, Plate) for obj in required_objects),
+        )
+
+    @property
+    def duration(self) -> float:
+        return len(self.required_objects) * self.scoring_model.durations.per_object
+
+
+# %% dishwasher tasks
+
+
+@dataclass(kw_only=True)
+class DishwasherTask(ObjectTask, ABC):
+    """
+    A task that moves dishes into or out of the dishwasher.
+    """
+
+    dishwasher_rack: HasSupportingSurface
+    """
+    The rack of the dishwasher.
+    """
+
+    @classproperty
+    def dish_kinds(cls) -> tuple[type[SemanticAnnotation], ...]:
+        """
+        :return: The kinds of object that go into the dishwasher.
+        """
+        return Cutlery, Plate, Bowl, Cup
+
+    @classproperty
+    def dishwasher_rack_name(cls) -> str:
+        """
+        :return: The name of the dishwasher rack's annotation in the world.
+        """
+        return "dishwasher_rack"
+
+    @classmethod
+    def independent_trigger(cls, *, context: TriggerContext) -> list[TriggerCondition]:
+        """
+        :return: That no human is near, the household has a dishwasher and the robot
+            has looked at its rack.
+        """
+        return [
+            Negation(condition=HumanNear()),
+            DishwasherExists(),
+            FurnitureLookedAt(furniture_name=cls.dishwasher_rack_name),
+        ]
+
+    @classmethod
+    def object_triggered_tasks(cls, *, context: TriggerContext) -> list[Self]:
+        """
+        :return: The task for the dishwasher, if it requires at least one dish.
+        """
+        task = cls(
+            belief=context.belief,
+            dishwasher_rack=context.belief.world.get_semantic_annotation_by_name(
+                cls.dishwasher_rack_name
+            ),
+        )
+        if not task.required_objects:
+            return []
+        return [task]
+
+    def dishes_reward(self) -> float:
+        """
+        :return: The points for moving every required dish and handling the rack and
+            the door.
+        """
+        points = self.scoring_model.points
+        return (
+            len(self.required_objects)
+            * (points.per_object + points.per_dishwasher_object)
+            + points.handling_dishwasher_rack
+            + points.handling_dishwasher_door
+        )
+
+    @property
+    def duration(self) -> float:
+        durations = self.scoring_model.durations
+        return (
+            len(self.required_objects) * durations.per_object
+            + durations.per_dishwasher_operation
+        )
+
+
+@dataclass(kw_only=True)
+class LoadDishwasherTask(DishwasherTask):
+    """
+    Load the perceived dishes into the dishwasher and insert a dishwasher tab.
+    """
+
+    @property
+    def name(self) -> str:
+        return "load_dishwasher_task"
+
+    @property
+    def required_objects(self) -> list[SemanticAnnotation]:
+        """
+        :return: The perceived dishes that are where they belong.
+        """
+        return [
+            annotation
+            for annotation in self.belief.perceived_objects
+            if isinstance(annotation, self.dish_kinds)
+            and annotation not in self.belief.misplaced_objects
+        ]
+
+    def precondition(self) -> list[WeightedCondition]:
+        weights = self.scoring_model.weights
+        return [
+            DishwasherIsEmpty(
+                dishwasher_rack=self.dishwasher_rack, weight=weights.dishwasher_empty
+            ),
+            KindPerceived(
+                annotation_type=DishwasherTab, weight=weights.dishwasher_tab_perceived
+            ),
+            *self.required_objects_perceived(),
+        ]
+
+    def constraints(self) -> list[WeightedCondition]:
+        return [
+            *super().constraints(),
+            KindReachable(
+                annotation_type=DishwasherTab,
+                weight=self.scoring_model.weights.dishwasher_tab_reachable,
+            ),
+        ]
+
+    @property
+    def reward(self) -> float:
+        points = self.scoring_model.points
+        return (
+            self.dishes_reward()
+            + points.picking_dishwasher_tab
+            + points.inserting_dishwasher_tab
+        )
+
+
+@dataclass(kw_only=True)
+class UnloadDishwasherTask(DishwasherTask):
+    """
+    Take the perceived dishes out of the dishwasher.
+    """
+
+    @property
+    def name(self) -> str:
+        return "unload_dishwasher_task"
+
+    @property
+    def required_objects(self) -> list[SemanticAnnotation]:
+        """
+        :return: The perceived dishes in the dishwasher rack.
+        """
+        return [
+            annotation
+            for annotation in self.belief.perceived_objects
+            if isinstance(annotation, self.dish_kinds)
+            and self.belief.is_supported_by(
+                annotation=annotation, surface=self.dishwasher_rack
             )
+        ]
 
-            for obj in objects_in_dishwasher:
-                self.required_objects.append(obj)
+    def precondition(self) -> list[WeightedCondition]:
+        return self.required_objects_perceived()
 
-        self._calculate_reward_and_duration()
-
-    def precondition(self):
-        return self.preconditions_helper()
-
-    def constraints(self):
-        return self.constraints_helper()
-
-    def effect(self):
-        # TODO
-        pass
-
-    def calculate_feasibility(self):
-        """
-        weight: 1 for each precondition object exists
-        weight: 0.5 for object constraints
-        """
-        weight_preconditions = []
-        weight_constraints = []
-
-        for i in range(len(self.precondition())):
-            weight_preconditions.append(float(1))
-        for j in range(len(self.constraints())):
-            weight_constraints.append(float(0.5))
-
-        return self.calculate_feasibility_helper(weight_preconditions, weight_constraints)
-
-    def update_to_current_world_state(
-        self,
-        world: World,
-        perceived_objects: list[SemanticAnnotation],
-        reachable_objects: list[SemanticAnnotation],
-        surface_cache: dict | None = None,
-        required_objects: list[SemanticAnnotation] | None = None,
-    ):
-        self.perceived_objects = perceived_objects
-        self.required_objects = []
-        self.reachable_objects = reachable_objects
-        self.world = world
-        self.surface_cache = surface_cache
-
-        if required_objects is not None:
-            self.required_objects = list(required_objects)
-            self._calculate_reward_and_duration()
-            return
-
-        objects_on_counter = semantic_annotations_on_surface_cached(
-            self.dishwasher_rack,
-            world,
-            self.surface_cache,
-        )
-        self.required_objects = []
-
-        for obj in objects_on_counter:
-            self.required_objects.append(obj)
-
-        self._calculate_reward_and_duration()
-
-
-    def _calculate_reward_and_duration(self):
-        self.reward = (len(self.required_objects) * REWARD_PER_OBJECT
-                       + len(self.required_objects) * BONUS_REWARD_PER_OBJECT_OUT_OF_OR_IN_DISHWASHER
-                       + REWARD_PULL_PUSH_DISHWASHER_RACK + REWARD_OPEN_CLOSE_DISHWASHER)
-        self.duration = DURATION_PER_OBJECT * len(self.required_objects) + DURATION_HANDLE_DISHWASHER
-
-
+    @property
+    def reward(self) -> float:
+        return self.dishes_reward()

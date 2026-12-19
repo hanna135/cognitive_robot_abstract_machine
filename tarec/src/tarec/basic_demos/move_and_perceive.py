@@ -27,7 +27,7 @@ from tarec.classes_and_methods.helper_classes_and_methods import Environment, \
     compare_robot_world_with_real, print_locs_as_copy_paste_list, list_feasibility_of_each_task
 
 
-# fixed frame in rviz: 'root'
+# fixed frame in rviz name: 'root'
 def main(robot: type[PR2] | type[HSRB], locations: list[Any] = None, random_set_of_objects: bool = True):
     environment = Environment.SuturoApartmentLab
 
